@@ -186,7 +186,18 @@ export function fitImageWithin(
   maxDim: number = CANVAS_LIMITS.max,
   maxPixels: number = CANVAS_LIMITS.maxPixels
 ): { width: number; height: number; scaled: boolean } {
-  if (width <= 0 || height <= 0) return { width: 0, height: 0, scaled: false };
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    !Number.isFinite(maxDim) ||
+    !Number.isFinite(maxPixels) ||
+    maxDim <= 0 ||
+    maxPixels <= 0
+  ) {
+    return { width: 0, height: 0, scaled: false };
+  }
   let scale = Math.min(1, maxDim / width, maxDim / height);
   if (width * height * scale * scale > maxPixels) {
     scale = Math.min(scale, Math.sqrt(maxPixels / (width * height)));
@@ -212,6 +223,7 @@ export function floodFill(
   fill: RGBA,
   tolerance: number = 32
 ): boolean {
+  if (!Number.isFinite(startX) || !Number.isFinite(startY)) return false;
   const x0 = Math.floor(startX);
   const y0 = Math.floor(startY);
   if (x0 < 0 || y0 < 0 || x0 >= width || y0 >= height) return false;
@@ -225,7 +237,7 @@ export function floodFill(
 
   if (sr === fill.r && sg === fill.g && sb === fill.b && sa === fill.a) return false;
 
-  const tol = Math.max(0, tolerance);
+  const tol = Number.isFinite(tolerance) ? Math.max(0, tolerance) : 0;
   const visited = new Uint8Array(width * height);
   const stack = new Int32Array(width * height);
   let top = 0;

@@ -230,6 +230,20 @@ describe('fitImageWithin', () => {
     expect(result.width * result.height).toBeLessThanOrEqual(CANVAS_LIMITS.maxPixels);
     expect(result.width).toBe(result.height);
   });
+
+  test('returns an empty result for non-finite or invalid dimensions and limits', () => {
+    expect(fitImageWithin(NaN, 100)).toEqual({ width: 0, height: 0, scaled: false });
+    expect(fitImageWithin(100, Infinity)).toEqual({ width: 0, height: 0, scaled: false });
+    expect(fitImageWithin(0, 100)).toEqual({ width: 0, height: 0, scaled: false });
+    expect(fitImageWithin(-10, 100)).toEqual({ width: 0, height: 0, scaled: false });
+    expect(fitImageWithin(100, 100, 0, 1000)).toEqual({ width: 0, height: 0, scaled: false });
+    expect(fitImageWithin(100, 100, 100, NaN)).toEqual({ width: 0, height: 0, scaled: false });
+  });
+
+  test('scales to a tighter maxDim while preserving the aspect ratio', () => {
+    expect(fitImageWithin(100, 50, 40, 100_000)).toEqual({ width: 40, height: 20, scaled: true });
+    expect(fitImageWithin(50, 100, 40, 100_000)).toEqual({ width: 20, height: 40, scaled: true });
+  });
 });
 
 describe('floodFill', () => {
@@ -264,6 +278,35 @@ describe('floodFill', () => {
     expect(floodFill(data, 3, 3, -1, 0, RED)).toBe(false);
     expect(floodFill(data, 3, 3, 3, 0, RED)).toBe(false);
     expect(floodFill(data, 3, 3, 0, 3, RED)).toBe(false);
+  });
+
+  test('returns false and leaves pixels untouched for non-finite starts', () => {
+    const data = makePixels(3, 3);
+    const before = data.slice();
+    expect(floodFill(data, 3, 3, NaN, 1, RED, 32)).toBe(false);
+    expect(floodFill(data, 3, 3, 1, NaN, RED, 32)).toBe(false);
+    expect(floodFill(data, 3, 3, Infinity, 1, RED, 32)).toBe(false);
+    expect(data).toEqual(before);
+  });
+
+  test('treats non-finite or negative tolerance as zero tolerance', () => {
+    const width = 3;
+    const height = 1;
+    const data = makePixels(width, height);
+    data[4] = 250;
+    data[5] = 250;
+    data[6] = 250;
+
+    const nonFinite = data.slice();
+    expect(floodFill(nonFinite, width, height, 0, 0, RED, NaN)).toBe(true);
+    expect(pixelAt(nonFinite, width, 0, 0)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(nonFinite, width, 1, 0)).toEqual([250, 250, 250, 255]);
+
+    const negative = data.slice();
+    expect(floodFill(negative, width, height, 0, 0, BLUE, -10)).toBe(true);
+    expect(pixelAt(negative, width, 0, 0)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(negative, width, 1, 0)).toEqual([250, 250, 250, 255]);
+    expect(pixelAt(negative, width, 2, 0)).toEqual([255, 255, 255, 255]);
   });
 
   test('tolerance controls how far a fill spreads across similar shades', () => {
