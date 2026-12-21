@@ -4,6 +4,8 @@ A tiny, joyful paint studio for your desktop. Paint for Mac is a focused bitmap 
 
 It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, a curated palette, and no setup dialogs in the way.
 
+![Paint for Mac with a painted landscape, the inline Text tool active, and the text inspector on the right](docs/screenshot.png)
+
 ## Features
 
 - **Paint tools** — Pencil, Brush, and Eraser with per-tool sizes (1–96 px), live circular cursor preview, size preview card, and optional transparent backgrounds.
