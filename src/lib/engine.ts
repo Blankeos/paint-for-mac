@@ -10,16 +10,23 @@ import {
   floodFill,
   hexToRgba,
   isCanvasBlank,
+  layoutTextBlock,
   normalizeHex,
   normalizeRect,
+  normalizeTextOptions,
   resizePlacement,
   rgbToHex,
+  splitTextLines,
+  textFontCss,
+  textHasInk,
+  textLineHeight,
   validateCanvasSize,
   type Anchor,
   type Background,
   type Point,
   type Rect,
   type ShapeStyle,
+  type TextOptions,
   type ToolId,
 } from './paint';
 
@@ -48,9 +55,14 @@ export type EngineOptions = {
   shapeStyle: ShapeStyle;
   fillTolerance: number;
   initial: { width: number; height: number; background: Background; name: string; fitMaxZoom?: number };
+  text?: TextOptions;
   onChange: (state: EngineState) => void;
   onToast: (message: string, tone?: ToastTone) => void;
   onColorPick: (hex: string) => void;
+  /** Fired when a click with the Text tool opens a new inline editor at a document point. */
+  onTextStart?: (point: Point) => void;
+  /** Fired when the engine ends the text draft (commit, cancel, or document change). */
+  onTextEnd?: () => void;
 };
 
 type Snapshot = {
@@ -194,6 +206,10 @@ export class PaintEngine {
   private size: number;
   private shapeStyle: ShapeStyle;
   private fillTolerance: number;
+  private textOptions: TextOptions;
+
+  private textDraft: { x: number; y: number; text: string } | null = null;
+  private textPreview: { key: string; canvas: HTMLCanvasElement } | null = null;
 
   private nextSnapshotId = 1;
   private currentSnapshotId = 0;
@@ -247,6 +263,7 @@ export class PaintEngine {
     this.size = opts.size;
     this.shapeStyle = opts.shapeStyle;
     this.fillTolerance = opts.fillTolerance;
+    this.textOptions = normalizeTextOptions(opts.text);
     this.reducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -312,8 +329,13 @@ export class PaintEngine {
     size: number;
     shapeStyle: ShapeStyle;
     fillTolerance: number;
+    text?: TextOptions;
   }) {
     const toolChanged = next.tool !== this.tool;
+    if (toolChanged && this.textDraft) {
+      // Leaving the Text tool keeps whatever was typed as a normal undoable edit.
+      this.commitText();
+    }
     if (toolChanged && next.tool !== 'select' && this.hasSelection()) {
       this.finalizeSelection();
     }
@@ -322,6 +344,7 @@ export class PaintEngine {
     this.size = clamp(next.size, 1, 96);
     this.shapeStyle = next.shapeStyle;
     this.fillTolerance = clamp(next.fillTolerance, 0, 255);
+    if (next.text) this.textOptions = normalizeTextOptions(next.text);
     this.updateCursorCss();
     this.requestRender();
   }
@@ -376,6 +399,7 @@ export class PaintEngine {
   }
 
   private createDocument(width: number, height: number, background: Background, name: string) {
+    if (this.textDraft) this.cancelText();
     const { base, ctx } = this.createBaseCanvas(width, height, background);
     this.base = base;
     this.baseCtx = ctx;
@@ -425,6 +449,7 @@ export class PaintEngine {
       if (!fit.width || !fit.height) throw new Error('Image has no dimensions');
       // A newer import, new document or destroy superseded this decode while it was pending.
       if (token !== this.loadToken || this.destroyed) return fit;
+      if (this.textDraft) this.cancelText();
       const { base, ctx } = this.createBaseCanvas(fit.width, fit.height, 'transparent');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
@@ -470,6 +495,7 @@ export class PaintEngine {
     const error = validateCanvasSize(width, height);
     if (error) throw new Error(error);
     if (this.mode.kind !== 'idle') return;
+    if (this.textDraft) this.cancelText();
     if (this.floating) this.cancelSelection();
     else if (this.selRect) this.resetSelectionState();
 
@@ -504,6 +530,7 @@ export class PaintEngine {
 
   clearCanvas(): boolean {
     if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.cancelText();
     if (this.floating) this.cancelSelection();
     else if (this.selRect) this.resetSelectionState();
 
@@ -528,6 +555,7 @@ export class PaintEngine {
 
   undo() {
     if (this.mode.kind !== 'idle') return;
+    if (this.textDraft) this.cancelText();
     if (this.floating) {
       this.finalizeSelection();
     } else if (this.selRect) {
@@ -551,6 +579,7 @@ export class PaintEngine {
 
   redo() {
     if (this.mode.kind !== 'idle') return;
+    if (this.textDraft) this.cancelText();
     if (this.floating) {
       this.cancelSelection();
     } else if (this.selRect) {
@@ -670,6 +699,141 @@ export class PaintEngine {
       this.requestRender();
       this.emit();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text tool
+  // ---------------------------------------------------------------------------
+
+  hasTextDraft(): boolean {
+    return this.textDraft !== null;
+  }
+
+  /** Updates the live text preview while the inline editor is open. */
+  previewText(text: string) {
+    if (!this.textDraft || this.textDraft.text === text) return;
+    this.textDraft.text = text;
+    this.requestRender();
+  }
+
+  /**
+   * Rasterizes the active text draft onto the canvas as a single undoable edit.
+   * Blank or whitespace-only entries are discarded without touching history.
+   */
+  commitText(text?: string): boolean {
+    const draft = this.textDraft;
+    if (!draft) return false;
+    if (text !== undefined) draft.text = text;
+    this.textDraft = null;
+    this.textPreview = null;
+    this.opts.onTextEnd?.();
+    let changed = false;
+    if (textHasInk(draft.text)) {
+      const ctx = this.baseCtx;
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      this.paintText(ctx, draft.text, draft.x, draft.y);
+      ctx.restore();
+      changed = this.pushHistory();
+    }
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return changed;
+  }
+
+  /** Discards the active text draft without changing the canvas. */
+  cancelText(): boolean {
+    if (!this.textDraft) return false;
+    this.textDraft = null;
+    this.textPreview = null;
+    this.opts.onTextEnd?.();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  private beginTextAt(doc: Point) {
+    if (this.textDraft) this.commitText();
+    this.textDraft = {
+      x: clamp(Math.round(doc.x), 0, this.width),
+      y: clamp(Math.round(doc.y), 0, this.height),
+      text: '',
+    };
+    this.textPreview = null;
+    this.opts.onTextStart?.({ x: this.textDraft.x, y: this.textDraft.y });
+    this.updateCursorCss();
+    this.requestRender();
+  }
+
+  /** Draws each line of `text` onto a document-resolution context. */
+  private paintText(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    originX: number,
+    originY: number
+  ) {
+    const options = this.textOptions;
+    const lines = splitTextLines(text);
+    const lineHeight = textLineHeight(options.size);
+    const halfLeading = (lineHeight - options.size) / 2;
+    ctx.fillStyle = this.color;
+    ctx.font = textFontCss(options);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length === 0) continue;
+      ctx.fillText(lines[i], originX, originY + i * lineHeight + halfLeading);
+    }
+  }
+
+  /**
+   * Renders the in-progress text at document resolution first, then blits it
+   * through the workspace transform, so the preview matches the committed pixels.
+   */
+  private renderTextPreview(
+    ctx: CanvasRenderingContext2D,
+    originX: number,
+    originY: number
+  ) {
+    const draft = this.textDraft;
+    if (!draft) return;
+    const options = this.textOptions;
+    const key = `${draft.text}\u0000${this.color}\u0000${options.font}|${options.size}|${options.bold}|${options.italic}`;
+    if (!this.textPreview || this.textPreview.key !== key) {
+      const fontCss = textFontCss(options);
+      const measure = this.baseCtx;
+      measure.save();
+      measure.font = fontCss;
+      const layout = layoutTextBlock(draft.text, options.size, (line) => {
+        const metrics = measure.measureText(line);
+        return metrics ? metrics.width : 0;
+      });
+      measure.restore();
+      const pad = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(layout.width) + pad * 2);
+      canvas.height = Math.max(1, Math.ceil(layout.height) + pad * 2);
+      const pctx = canvas.getContext('2d');
+      if (pctx) this.paintText(pctx, draft.text, pad, pad);
+      this.textPreview = { key, canvas };
+    }
+    const preview = this.textPreview;
+    if (!preview) return;
+    const pad = 2;
+    ctx.save();
+    ctx.imageSmoothingEnabled = this.zoom < 1;
+    ctx.imageSmoothingQuality = this.zoom < 1 ? 'high' : 'low';
+    ctx.drawImage(
+      preview.canvas,
+      originX + (draft.x - pad) * this.zoom,
+      originY + (draft.y - pad) * this.zoom,
+      preview.canvas.width * this.zoom,
+      preview.canvas.height * this.zoom
+    );
+    ctx.restore();
   }
 
   deleteSelection(): boolean {
@@ -931,6 +1095,8 @@ export class PaintEngine {
         visual && this.pointerInsidePaper && this.pointerDoc && pointInRect(this.pointerDoc, visual)
           ? 'move'
           : 'default';
+    } else if (this.tool === 'text') {
+      cursor = this.pointerInsidePaper ? 'text' : 'default';
     } else if (this.tool === 'eyedropper' || this.tool === 'fill') {
       cursor = 'crosshair';
     } else if (this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') {
@@ -1004,6 +1170,11 @@ export class PaintEngine {
 
     if (this.tool === 'fill') {
       this.applyFillAt(doc);
+      return;
+    }
+
+    if (this.tool === 'text') {
+      this.beginTextAt(doc);
       return;
     }
 
@@ -1557,6 +1728,11 @@ export class PaintEngine {
       ctx.scale(this.zoom, this.zoom);
       this.drawShape(ctx, this.mode.tool, this.mode.start, this.mode.end);
       ctx.restore();
+    }
+
+    // Live text preview.
+    if (this.textDraft) {
+      this.renderTextPreview(ctx, x, y);
     }
 
     ctx.restore();

@@ -1,6 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PaintEngine, type EngineState, type ToastTone } from './engine';
-import type { Anchor, Background, ShapeStyle, ToolId } from './paint';
+import {
+  DEFAULT_TEXT_OPTIONS,
+  textFontStack,
+  textLineHeight,
+  type Anchor,
+  type Background,
+  type Point,
+  type ShapeStyle,
+  type TextOptions,
+  type ToolId,
+} from './paint';
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -21,10 +31,22 @@ class FakeContext {
   shadowBlur = 0;
   shadowOffsetY = 0;
   lineDashOffset = 0;
+  font = '10px sans-serif';
+  textAlign = 'left';
+  textBaseline = 'alphabetic';
 
   currentPath: PathCall[] = [];
   strokes: PathCall[][] = [];
   fills: PathCall[][] = [];
+  texts: Array<{
+    text: string;
+    x: number;
+    y: number;
+    font: string;
+    fillStyle: string;
+    textAlign: string;
+    textBaseline: string;
+  }> = [];
   private saved: Array<Record<string, unknown>> = [];
 
   constructor(private readonly canvas: FakeCanvas) {}
@@ -44,6 +66,9 @@ class FakeContext {
       shadowBlur: this.shadowBlur,
       shadowOffsetY: this.shadowOffsetY,
       lineDashOffset: this.lineDashOffset,
+      font: this.font,
+      textAlign: this.textAlign,
+      textBaseline: this.textBaseline,
     });
   }
 
@@ -57,6 +82,39 @@ class FakeContext {
     if (!match) return null;
     const value = parseInt(match[1], 16);
     return [(value >> 16) & 255, (value >> 8) & 255, value & 255, 255];
+  }
+
+  private fontPx(): number {
+    const match = /(\d+(?:\.\d+)?)px/.exec(this.font);
+    return match ? Number(match[1]) : 10;
+  }
+
+  measureText(text: string) {
+    return { width: String(text).length * this.fontPx() * 0.55 } as TextMetrics;
+  }
+
+  fillText(text: string, x: number, y: number, _maxWidth?: number) {
+    this.texts.push({
+      text: String(text),
+      x,
+      y,
+      font: this.font,
+      fillStyle: String(this.fillStyle),
+      textAlign: this.textAlign,
+      textBaseline: this.textBaseline,
+    });
+    // Approximate glyph coverage as solid blocks so pixel/history assertions can observe text.
+    const color = this.color();
+    if (!color) return;
+    const size = this.fontPx();
+    const advance = size * 0.55;
+    let cursor = x;
+    for (const char of String(text)) {
+      if (char !== ' ' && char !== '\t') {
+        this.writeRect(cursor, y, Math.max(1, advance * 0.75), Math.max(1, size * 0.8), color);
+      }
+      cursor += advance;
+    }
   }
 
   fillRect(x: number, y: number, w: number, h: number) {
@@ -418,6 +476,7 @@ type EngineOptions = {
   size: number;
   shapeStyle: ShapeStyle;
   fillTolerance: number;
+  text?: TextOptions;
 };
 
 type Harness = {
@@ -430,6 +489,8 @@ type Harness = {
   options: EngineOptions;
   clientOf: (docX: number, docY: number) => { clientX: number; clientY: number };
   base: () => FakeCanvas;
+  textStarts: Point[];
+  textEnds: () => number;
 };
 
 function setup(overrides: Partial<EngineOptions> & {
@@ -444,12 +505,15 @@ function setup(overrides: Partial<EngineOptions> & {
   let latest: EngineState | null = null;
   const toasts: Array<{ message: string; tone?: ToastTone }> = [];
   const picks: string[] = [];
+  const textStarts: Point[] = [];
+  let textEndCount = 0;
   const options: EngineOptions = {
     tool: overrides.tool ?? 'rect',
     color: overrides.color ?? '#ff0000',
     size: overrides.size ?? 1,
     shapeStyle: overrides.shapeStyle ?? 'filled',
     fillTolerance: overrides.fillTolerance ?? 0,
+    text: overrides.text ?? { ...DEFAULT_TEXT_OPTIONS },
   };
   const engine = new PaintEngine(canvas as unknown as HTMLCanvasElement, {
     ...options,
@@ -467,6 +531,12 @@ function setup(overrides: Partial<EngineOptions> & {
     },
     onColorPick: (hex) => {
       picks.push(hex);
+    },
+    onTextStart: (point) => {
+      textStarts.push(point);
+    },
+    onTextEnd: () => {
+      textEndCount += 1;
     },
   });
   const state = () => {
@@ -490,6 +560,8 @@ function setup(overrides: Partial<EngineOptions> & {
     options,
     clientOf,
     base: () => (engine as unknown as { base: FakeCanvas }).base,
+    textStarts,
+    textEnds: () => textEndCount,
   };
 }
 
@@ -873,6 +945,247 @@ describe('async image import', () => {
     expect(h.state().height).toBe(30);
     expect(h.state().docName).toBe('Fresh');
     expect(isWhite(pixelAt(h.base(), 10, 10))).toBe(true);
+    h.engine.destroy();
+  });
+});
+
+describe('text tool', () => {
+  function flushRender() {
+    const pending = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, callback] of pending) callback(0);
+  }
+
+  function startText(h: Harness, docX: number, docY: number) {
+    pointer(h.canvas, 'pointerdown', h.clientOf(docX, docY));
+    pointer(h.canvas, 'pointerup', h.clientOf(docX, docY));
+  }
+
+  test('clicking with the text tool opens a draft at the document point', () => {
+    const h = setup({ tool: 'text', width: 80, height: 60 });
+    startText(h, 12, 9);
+    expect(h.textStarts).toEqual([{ x: 12, y: 9 }]);
+    expect(h.engine.hasTextDraft()).toBe(true);
+    expect(h.base().ctx.texts.length).toBe(0); // nothing committed yet
+    expect(h.state().canUndo).toBe(false);
+    expect(h.state().dirty).toBe(false);
+    h.engine.destroy();
+  });
+
+  test('commits one undoable edit in the current color and font', () => {
+    const h = setup({ tool: 'text', color: '#ff0000', width: 80, height: 60 });
+    startText(h, 4, 4);
+    h.engine.previewText('Hello');
+    expect(h.base().ctx.texts.length).toBe(0);
+    expect(h.engine.commitText()).toBe(true);
+
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(1);
+    expect(h.state().canUndo).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    const draws = h.base().ctx.texts;
+    expect(draws.length).toBe(1);
+    expect(draws[0].text).toBe('Hello');
+    expect(draws[0].fillStyle).toBe('#ff0000');
+    expect(draws[0].font).toBe(`400 32px ${textFontStack('sans')}`);
+    expect(draws[0].textAlign).toBe('left');
+    expect(draws[0].textBaseline).toBe('top');
+    const lineHeight = textLineHeight(32);
+    expect(draws[0].x).toBe(4);
+    expect(draws[0].y).toBe(4 + (lineHeight - 32) / 2);
+    expect(isRed(pixelAt(h.base(), 6, 8))).toBe(true);
+
+    h.engine.undo();
+    expect(isWhite(pixelAt(h.base(), 6, 8))).toBe(true);
+    expect(h.state().dirty).toBe(false);
+    expect(h.state().canUndo).toBe(false);
+    h.engine.redo();
+    expect(isRed(pixelAt(h.base(), 6, 8))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('supports multiline text, explicit content on commit, and blank guards', () => {
+    const h = setup({ tool: 'text', color: '#ff0000', width: 80, height: 140 });
+    startText(h, 3, 2);
+    h.engine.previewText('Top\nBottom');
+    h.engine.commitText();
+    let draws = h.base().ctx.texts;
+    expect(draws.map((draw) => draw.text)).toEqual(['Top', 'Bottom']);
+    expect(draws[1].x).toBe(draws[0].x);
+    expect(draws[1].y - draws[0].y).toBe(textLineHeight(32));
+
+    // commitText(text) can pass the final value straight from the editor.
+    startText(h, 3, 70);
+    expect(h.engine.commitText('Passed in')).toBe(true);
+    draws = h.base().ctx.texts;
+    expect(draws[draws.length - 1].text).toBe('Passed in');
+
+    // Whitespace-only entries never touch history or the canvas.
+    h.engine.undo();
+    const before = h.base().ctx.texts.length;
+    const endsBefore = h.textEnds();
+    const undoBefore = h.state().canUndo;
+    const dirtyBefore = h.state().dirty;
+    startText(h, 3, 2);
+    h.engine.previewText('   \n\t ');
+    expect(h.engine.commitText()).toBe(false);
+    expect(h.base().ctx.texts.length).toBe(before);
+    expect(h.textEnds()).toBe(endsBefore + 1);
+    expect(h.state().canUndo).toBe(undoBefore);
+    expect(h.state().dirty).toBe(dirtyBefore);
+    h.engine.destroy();
+  });
+
+  test('keeps transparency intact on transparent canvases', () => {
+    const h = setup({ tool: 'text', color: '#ff0000', width: 80, height: 60, background: 'transparent' });
+    startText(h, 4, 4);
+    h.engine.previewText('A');
+    expect(h.engine.commitText()).toBe(true);
+    const lineHeight = textLineHeight(32);
+    const ink = pixelAt(h.base(), 6, Math.round(4 + (lineHeight - 32) / 2) + 2);
+    expect(ink).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(h.base(), 70, 50)).toEqual([0, 0, 0, 0]);
+    h.engine.undo();
+    expect(pixelAt(h.base(), 6, 10)).toEqual([0, 0, 0, 0]);
+    h.engine.destroy();
+  });
+
+  test('applies font family, size, bold, and italic options', () => {
+    const h = setup({
+      tool: 'text',
+      color: '#ff0000',
+      width: 120,
+      height: 80,
+      text: { font: 'serif', size: 20, bold: true, italic: true },
+    });
+    startText(h, 2, 2);
+    h.engine.commitText('Styled\nLine');
+    const draws = h.base().ctx.texts;
+    expect(draws.length).toBe(2);
+    expect(draws[0].font).toBe(`italic 700 20px ${textFontStack('serif')}`);
+    expect(draws[1].y - draws[0].y).toBe(textLineHeight(20));
+    h.engine.destroy();
+  });
+
+  test('cancelText discards the draft without creating history', () => {
+    const h = setup({ tool: 'text', width: 60, height: 40 });
+    startText(h, 2, 2);
+    h.engine.previewText('Never mind');
+    expect(h.engine.cancelText()).toBe(true);
+    expect(h.engine.cancelText()).toBe(false);
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(1);
+    expect(h.base().ctx.texts.length).toBe(0);
+    expect(h.state().canUndo).toBe(false);
+    expect(h.state().dirty).toBe(false);
+    h.engine.destroy();
+  });
+
+  test('switching tools commits an active draft cleanly', () => {
+    const h = setup({ tool: 'text', color: '#ff0000', width: 80, height: 60 });
+    startText(h, 2, 2);
+    h.engine.previewText('Kept');
+    setTool(h, 'brush', { size: 4 });
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(1);
+    expect(h.base().ctx.texts.length).toBe(1);
+    expect(h.state().canUndo).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    // Returning to text and clicking starts a fresh draft.
+    setTool(h, 'text');
+    startText(h, 4, 4);
+    expect(h.engine.hasTextDraft()).toBe(true);
+    expect(h.base().ctx.texts.length).toBe(1);
+    h.engine.destroy();
+  });
+
+  test('new document, resize, clear, and undo cancel an open draft', () => {
+    const h = setup({ tool: 'text', width: 60, height: 40 });
+    startText(h, 2, 2);
+    h.engine.previewText('Draft');
+    h.engine.newDocument(30, 30, 'white', 'Fresh');
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(1);
+    expect(h.state().canUndo).toBe(false);
+
+    startText(h, 2, 2);
+    h.engine.previewText('Draft');
+    h.engine.resizeCanvas(40, 40, 'tl');
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(2);
+    expect(h.base().ctx.texts.length).toBe(0);
+
+    startText(h, 2, 2);
+    h.engine.previewText('Draft');
+    expect(h.engine.clearCanvas()).toBe(false); // still blank
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(3);
+
+    startText(h, 2, 2);
+    h.engine.previewText('Draft');
+    h.engine.undo();
+    expect(h.engine.hasTextDraft()).toBe(false);
+    expect(h.textEnds()).toBe(4);
+    h.engine.destroy();
+  });
+
+  test('maps clicks through zoom and pan and shows a live preview at the right spot', () => {
+    const h = setup({ tool: 'text', color: '#ff0000', width: 60, height: 40 });
+    // Zoom in around the view center, then pan with the wheel.
+    h.canvas.dispatch('wheel', {
+      deltaX: 0,
+      deltaY: -120,
+      deltaMode: 0,
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      clientX: 200,
+      clientY: 125,
+    });
+    h.canvas.dispatch('wheel', {
+      deltaX: 15,
+      deltaY: 25,
+      deltaMode: 0,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      clientX: 200,
+      clientY: 125,
+    });
+    const viewState = h.state();
+    expect(viewState.zoom).toBeGreaterThan(1);
+    const client = h.clientOf(3, 4);
+    pointer(h.canvas, 'pointerdown', client);
+    expect(h.textStarts).toEqual([{ x: 3, y: 4 }]);
+    h.engine.previewText('Hi');
+
+    flushRender();
+    const lineHeight = textLineHeight(32);
+    const docX = 3 + 1;
+    const docY = 4 + (lineHeight - 32) / 2 + 2;
+    const viewX = Math.round(viewState.panX + docX * viewState.zoom);
+    const viewY = Math.round(viewState.panY + docY * viewState.zoom);
+    expect(isRed(pixelAt(h.canvas, viewX, viewY))).toBe(true);
+    // Nothing leaked onto the base layer before commit.
+    expect(pixelAt(h.base(), 4, 10)).toEqual([255, 255, 255, 255]);
+    h.engine.destroy();
+  });
+
+  test('text tool cursor is an I-beam over the paper and pointer events leave no drag mode', () => {
+    const h = setup({ tool: 'text', width: 60, height: 40 });
+    pointer(h.canvas, 'pointermove', h.clientOf(10, 10));
+    expect(h.canvas.style.cursor).toBe('text');
+    pointer(h.canvas, 'pointermove', { clientX: 1, clientY: 1 });
+    expect(h.canvas.style.cursor).toBe('default');
+    startText(h, 10, 10);
+    expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('idle');
+    // Space-drag panning still works from the text tool.
+    h.engine.setSpaceHeld(true);
+    pointer(h.canvas, 'pointerdown', h.clientOf(10, 10));
+    expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('pan');
+    pointer(h.canvas, 'pointercancel', { clientX: 0, clientY: 0 });
+    expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('idle');
+    expect(h.engine.hasTextDraft()).toBe(true);
     h.engine.destroy();
   });
 });
