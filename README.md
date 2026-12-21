@@ -16,12 +16,14 @@ It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, a curated
 - **Selection** — Rectangular marquee; drag inside to move pixels, apply with Enter, cancel with Esc, clear with Delete/Backspace, Select All, Cut and Copy. The inspector shows contextual selection actions.
 - **Undo / redo** — Snapshot history with a byte budget, toolbar buttons and shortcuts, correct disabled states, and dimension-aware undo for canvas resizes. Dirty state reflects whether you are back at the last clean snapshot.
 - **Clipboard** — Copy the selection (or the whole canvas) as a PNG, cut selections, and paste images as a new canvas via the Paste button or native paste. Unsupported browser clipboard APIs fail with a helpful message instead of doing nothing.
-- **Open / import** — Open PNG, JPG, WebP, GIF, BMP, or SVG files through the file picker or drag-and-drop. Large images are scaled down to fit the canvas limits.
+- **Open / import** — Open PNG, JPG, WebP, GIF, BMP, or SVG files through the native Open image dialog in the desktop app, the browser file picker on the web, or drag-and-drop. Large images are scaled down to fit the canvas limits.
 - **Export PNG** — Flattened PNG of the exact canvas dimensions. In the Tauri app it opens a native save dialog and writes the file; in the browser it downloads the file. The footer shows the real encoded PNG size of the current document.
+- **Native macOS shell** — The desktop app has its own menu bar instead of the default Tauri menu: the **Paint for Mac** app menu, plus **File** (New Canvas, Open Image…, Export PNG…, Close Window), **Edit** (Undo, Redo, Cut, Copy, Paste, Select All, Clear Canvas), **View** (Zoom In, Zoom Out, Actual Size, Fit to Window, Enter Full Screen), and **Window** (Minimize, Zoom), all wired to the editor actions and shortcuts.
+- **Document title and dirty state** — The window (and browser tab) title tracks the document: `Untitled — Paint for Mac`, prefixed with `●` when there are unsaved changes.
 - **Canvas resizing** — Resize through a dialog with presets, a 3 × 3 anchor grid that preserves artwork, and validation. New canvases can start white or transparent. Resizing is undoable.
 - **View controls** — Zoom buttons and shortcuts, Fit to window, 100%, zoom at the pointer, scroll/trackpad panning, Space + drag panning, and Pan tool / middle-mouse pan.
 - **Keyboard-first workflow** — Every tool, file action, and view action has a shortcut; press `?` or click **Shortcuts** in the status bar for the full cheat sheet. All controls have tooltips, `aria-label`s, pressed states, and visible focus rings.
-- **Crafted, quiet UI** — Warm paper-and-ink palette, persimmon accent, canvas on a dotted drafting desk, checkered transparent canvas, reduced-motion support, and layouts tested from 1024 px to 1440 px desktop widths. Recent colors persist locally.
+- **Crafted, quiet UI** — Warm paper-and-ink palette, persimmon accent, canvas on a dotted drafting desk, checkered transparent canvas, reduced-motion support, and layouts verified from the desktop app's 960 × 640 minimum window up to 1440 × 900. Recent colors persist locally.
 
 ## Keyboard shortcuts
 
@@ -53,7 +55,8 @@ Requires [Bun](https://bun.sh) (tested with Bun 1.4) and, for the desktop app, R
 bun install
 bun run dev        # Vite dev server at http://localhost:1420
 bun run typecheck  # TypeScript, strict mode
-bun test           # unit tests for drawing, fill, resize and history logic
+bun test           # unit tests for drawing, text, fill, resize, history and I/O
+bun run check      # typecheck + unit tests
 bun run build      # static production build in dist/client
 bun run serve      # preview the production build
 ```
@@ -62,14 +65,23 @@ bun run serve      # preview the production build
 
 ```bash
 bun run tauri dev
-bun run tauri build
+bun run tauri build --bundles app   # build the .app bundle only
+bun run tauri build                 # build the .app and a .dmg installer
 ```
 
-`bun run tauri build` produces `src-tauri/target/release/bundle/macos/Paint for Mac.app` and a `.dmg` installer. `bun run preview-mac` opens the built app.
+`bun run tauri build --bundles app` produces `src-tauri/target/release/bundle/macos/Paint for Mac.app`, and `bun run preview-mac` opens it. The full `bun run tauri build` additionally builds a `.dmg` installer; on macOS that DMG step drives Finder through AppleScript, which can time out in headless or non-interactive sessions (SSH, CI, background shells). Use `--bundles app` when you only need the app.
 
-The Tauri window is titled **Paint for Mac** (`1220 × 820`, minimum `960 × 640`). Export uses the native save dialog via the Tauri `dialog.save` allowlist and writes the PNG with `fs.writeBinaryFile`. Native HTML5 drag-and-drop is enabled by disabling Tauri's file-drop interception.
+The Tauri window is titled **Paint for Mac** (`1220 × 820`, minimum `960 × 640`, light theme). At runtime the window title mirrors the document name and dirty indicator (`Untitled — Paint for Mac`, `● Untitled — Paint for Mac` after an edit) through `window.setTitle`. Opening an image uses the native `dialog.open` picker and reads the chosen file with `fs.readFile`; exporting uses `dialog.save` and writes the PNG with `fs.writeFile`. Everything else in the Tauri allowlist is turned off:
 
-> The web build is the primary verified target; if the native packaging toolchain is unavailable on your machine, the browser build remains fully functional.
+| Allowlist | Permissions |
+| --- | --- |
+| `dialog` | `open`, `save` |
+| `fs` | `readFile`, `writeFile` (files chosen in the dialogs only; base `scope` is empty) |
+| `window` | `setTitle` |
+
+The menu bar is built in `src-tauri/src/main.rs` and forwards app-specific menu actions to the editor over the `paint://menu` event. Edit → Paste stays a native menu item so WKWebView delivers a real paste event (with image data) to the page. Native HTML5 drag-and-drop is enabled by disabling Tauri's file-drop interception.
+
+> GitHub Actions verifies the web build (typecheck, unit tests, production build). The native `.app` bundle is built and checked locally on macOS with `cargo check` and `bun run tauri build --bundles app`.
 
 ## Project structure
 
@@ -87,7 +99,7 @@ src/
   pages/index/       Paint studio page and Vike wiring
   pages/_error/      Friendly 404/error page
   styles/App.css     Design tokens and all component styling
-src-tauri/           Tauri v1 shell, custom app icon, allowlist and bundle metadata
+src-tauri/           Tauri v1 shell, native menu bar, allowlist, icons and bundle metadata
 public/favicon.svg   App favicon
 ```
 
