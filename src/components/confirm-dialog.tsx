@@ -1,3 +1,4 @@
+import { setupDialog } from '@/components/dialog-a11y';
 import { Icon } from '@/components/icon';
 import { onCleanup, onMount } from 'solid-js';
 
@@ -11,29 +12,30 @@ type ConfirmDialogProps = {
 };
 
 export function ConfirmDialog(props: ConfirmDialogProps) {
+  let backdropRef: HTMLDivElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
   let cancelRef: HTMLButtonElement | undefined;
+  let dispose: (() => void) | undefined;
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      props.onCancel();
-    }
-  };
   onMount(() => {
-    window.addEventListener('keydown', onKeyDown, true);
-    cancelRef?.focus();
+    if (!backdropRef || !dialogRef) return;
+    dispose = setupDialog(backdropRef, dialogRef, {
+      initialFocus: () => cancelRef,
+      onEscape: () => props.onCancel(),
+    });
   });
-  onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
+  onCleanup(() => dispose?.());
 
   return (
     <div
+      ref={backdropRef}
       class="dialog-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) props.onCancel();
       }}
     >
       <div
+        ref={dialogRef}
         class="dialog confirm-dialog"
         role="alertdialog"
         aria-modal="true"

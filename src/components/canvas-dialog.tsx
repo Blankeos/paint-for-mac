@@ -1,3 +1,4 @@
+import { setupDialog } from '@/components/dialog-a11y';
 import { Icon } from '@/components/icon';
 import {
   CANVAS_LIMITS,
@@ -45,29 +46,65 @@ export function CanvasDialog(props: CanvasDialogProps) {
     isNew ? 'white' : props.initialBackground
   );
 
+  let backdropRef: HTMLDivElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
   let widthRef: HTMLInputElement | undefined;
-  let closeRef: HTMLButtonElement | undefined;
+  let anchorGridRef: HTMLDivElement | undefined;
+  let dispose: (() => void) | undefined;
 
   const parsedWidth = createMemo(() => (width().length ? Number(width()) : NaN));
   const parsedHeight = createMemo(() => (height().length ? Number(height()) : NaN));
   const error = createMemo(() => validateCanvasSize(parsedWidth(), parsedHeight()));
   const undoKeys = () => (isMacPlatform() ? '⌘Z' : 'Ctrl+Z');
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      props.onClose();
-    }
-  };
-
   onMount(() => {
-    window.addEventListener('keydown', onKeyDown, true);
-    widthRef?.focus();
-    widthRef?.select();
+    if (!backdropRef || !dialogRef) return;
+    dispose = setupDialog(backdropRef, dialogRef, {
+      initialFocus: () => widthRef,
+      selectInitial: true,
+      onEscape: () => props.onClose(),
+    });
   });
 
-  onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
+  onCleanup(() => dispose?.());
+
+  function onAnchorKeyDown(event: KeyboardEvent) {
+    const cols = 3;
+    const rows = 3;
+    const currentIndex = ANCHORS.findIndex((item) => item.id === anchor());
+    if (currentIndex < 0) return;
+    let row = Math.floor(currentIndex / cols);
+    let col = currentIndex % cols;
+    switch (event.key) {
+      case 'ArrowLeft':
+        col = (col + cols - 1) % cols;
+        break;
+      case 'ArrowRight':
+        col = (col + 1) % cols;
+        break;
+      case 'ArrowUp':
+        row = (row + rows - 1) % rows;
+        break;
+      case 'ArrowDown':
+        row = (row + 1) % rows;
+        break;
+      case 'Home':
+        row = 0;
+        col = 0;
+        break;
+      case 'End':
+        row = rows - 1;
+        col = cols - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const nextIndex = row * cols + col;
+    setAnchor(ANCHORS[nextIndex].id);
+    anchorGridRef?.querySelectorAll<HTMLButtonElement>('.anchor-cell')[nextIndex]?.focus();
+  }
 
   function swap() {
     const nextWidth = height();
@@ -89,12 +126,14 @@ export function CanvasDialog(props: CanvasDialogProps) {
 
   return (
     <div
+      ref={backdropRef}
       class="dialog-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
     >
       <div
+        ref={dialogRef}
         class="dialog canvas-dialog"
         role="dialog"
         aria-modal="true"
@@ -106,7 +145,6 @@ export function CanvasDialog(props: CanvasDialogProps) {
             <h2 id="canvas-dialog-title">{isNew ? 'Start a fresh canvas' : 'Resize canvas'}</h2>
           </div>
           <button
-            ref={closeRef}
             type="button"
             class="icon-btn icon-btn-small"
             aria-label="Close dialog"
@@ -223,15 +261,23 @@ export function CanvasDialog(props: CanvasDialogProps) {
             <fieldset class="field-group">
               <legend class="field-label">Anchor artwork</legend>
               <div class="anchor-row">
-                <div class="anchor-grid" role="group" aria-label="Anchor point for existing artwork">
+                <div
+                  ref={anchorGridRef}
+                  class="anchor-grid"
+                  role="radiogroup"
+                  aria-label="Anchor point for existing artwork"
+                  onKeyDown={onAnchorKeyDown}
+                >
                   <For each={ANCHORS}>
                     {(item) => (
                       <button
                         type="button"
+                        role="radio"
                         class="anchor-cell"
                         classList={{ active: anchor() === item.id }}
                         aria-label={item.label}
-                        aria-pressed={anchor() === item.id}
+                        aria-checked={anchor() === item.id ? 'true' : 'false'}
+                        tabindex={anchor() === item.id ? 0 : -1}
                         title={item.label}
                         onClick={() => setAnchor(item.id)}
                       >
@@ -263,7 +309,7 @@ export function CanvasDialog(props: CanvasDialogProps) {
               </p>
             }
           >
-            <p class="field-error" role="alert">
+            <p id="canvas-dialog-error" class="field-error" role="alert">
               <Icon name="alert" size={15} />
               <span>{error()}</span>
             </p>

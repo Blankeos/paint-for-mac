@@ -1,3 +1,4 @@
+import { setupDialog } from '@/components/dialog-a11y';
 import { Icon } from '@/components/icon';
 import { isMacPlatform } from '@/lib/io';
 import { For, onCleanup, onMount } from 'solid-js';
@@ -10,20 +11,19 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
   const shift = isMac ? '⇧' : 'Shift';
   const alt = isMac ? '⌥' : 'Alt';
 
+  let backdropRef: HTMLDivElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
   let closeRef: HTMLButtonElement | undefined;
+  let dispose: (() => void) | undefined;
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      props.onClose();
-    }
-  };
   onMount(() => {
-    window.addEventListener('keydown', onKeyDown, true);
-    closeRef?.focus();
+    if (!backdropRef || !dialogRef) return;
+    dispose = setupDialog(backdropRef, dialogRef, {
+      initialFocus: () => closeRef,
+      onEscape: () => props.onClose(),
+    });
   });
-  onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
+  onCleanup(() => dispose?.());
 
   const groups: { title: string; items: Shortcut[] }[] = [
     {
@@ -75,16 +75,19 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
 
   return (
     <div
+      ref={backdropRef}
       class="dialog-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
     >
       <div
+        ref={dialogRef}
         class="dialog shortcuts-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="shortcuts-dialog-title"
+        aria-describedby="shortcuts-dialog-note"
       >
         <div class="dialog-head">
           <div>
@@ -130,7 +133,7 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
           </For>
         </div>
 
-        <p class="dialog-note subtle shortcuts-footnote">
+        <p id="shortcuts-dialog-note" class="dialog-note subtle shortcuts-footnote">
           {isMac ? 'On a Mac, ⌘ is the Command key and ⇧ is Shift.' : 'Use Ctrl in place of ⌘.'}{' '}
           Single-key shortcuts pause while you are typing in a field.
         </p>
