@@ -1,4 +1,5 @@
 import { Icon } from '@/components/icon';
+import { containActivationKey } from '@/components/keyboard';
 import { isLightColor, normalizeHex } from '@/lib/paint';
 import { PALETTE, paletteNameFor } from '@/lib/tools';
 import { For, Show, createEffect, createSignal } from 'solid-js';
@@ -38,7 +39,12 @@ export function ColorPanel(props: ColorPanelProps) {
   }
 
   return (
-    <section class="panel-section" aria-labelledby="color-heading">
+    <section
+      class="panel-section"
+      aria-labelledby="color-heading"
+      onKeyDown={containActivationKey}
+      onKeyUp={containActivationKey}
+    >
       <div class="section-head">
         <h2 id="color-heading">Color</h2>
         <span class="color-name" title={props.color.toUpperCase()}>
@@ -80,6 +86,7 @@ export function ColorPanel(props: ColorPanelProps) {
             value={draft()}
             aria-label="Hex color"
             aria-invalid={error() ? 'true' : 'false'}
+            aria-describedby={error() ? 'color-hex-error' : undefined}
             onInput={(event) => onDraftInput(event.currentTarget.value)}
             onBlur={() => {
               if (draft().toUpperCase() !== props.color.slice(1).toUpperCase()) commitDraft();
@@ -98,7 +105,7 @@ export function ColorPanel(props: ColorPanelProps) {
         </div>
       </div>
       <Show when={error()}>
-        <p class="field-error compact" role="alert">
+        <p id="color-hex-error" class="field-error compact" role="alert">
           {error()}
         </p>
       </Show>

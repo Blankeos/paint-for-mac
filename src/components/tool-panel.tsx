@@ -1,4 +1,5 @@
 import { Icon } from '@/components/icon';
+import { containActivationKey } from '@/components/keyboard';
 import { clamp, type ShapeStyle, type ToolId } from '@/lib/paint';
 import { TOOL_BY_ID, toolSupportsSize } from '@/lib/tools';
 import { Match, Show, Switch } from 'solid-js';
@@ -44,10 +45,16 @@ export function ToolPanel(props: ToolPanelProps) {
   };
 
   return (
-    <section class="panel-section" aria-labelledby="tool-heading">
+    <section
+      class="panel-section"
+      aria-labelledby="tool-heading"
+      onKeyDown={containActivationKey}
+      onKeyUp={containActivationKey}
+    >
       <div class="section-head">
         <h2 id="tool-heading">{meta().label}</h2>
         <span class="shortcut-chip" title={`Shortcut: ${meta().shortcut}`}>
+          <span class="sr-only">Shortcut </span>
           {meta().shortcut}
         </span>
       </div>
@@ -69,6 +76,7 @@ export function ToolPanel(props: ToolPanelProps) {
           step="1"
           value={props.size}
           aria-label={`${meta().label} size in pixels`}
+          aria-valuetext={`${props.size} px`}
           style={{ '--range-progress': `${((props.size - minSize()) / (maxSize() - minSize())) * 100}%` }}
           onInput={(event) => props.onSize(Number(event.currentTarget.value))}
         />
@@ -165,6 +173,7 @@ export function ToolPanel(props: ToolPanelProps) {
           step="4"
           value={props.fillTolerance}
           aria-label="Fill tolerance"
+          aria-valuetext={`${props.fillTolerance} of 128`}
           style={{ '--range-progress': `${(props.fillTolerance / 128) * 100}%` }}
           onInput={(event) => props.onFillTolerance(Number(event.currentTarget.value))}
         />

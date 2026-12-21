@@ -148,10 +148,3 @@ export function setupDialog(
     if (previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true });
   };
 }
-
-/** Let native button/input activation keys work when a global canvas shortcut also listens for them. */
-export function stopSpaceOrEnter(event: KeyboardEvent) {
-  if (event.key === ' ' || event.key === 'Enter' || event.code === 'Space') {
-    event.stopPropagation();
-  }
-}
