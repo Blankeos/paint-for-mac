@@ -2301,6 +2301,55 @@ html.dialog-open body {
   }
 }
 
+/* High browser zoom / very narrow windows: wrap the topbar instead of clipping it. */
+@media (max-width: 560px) {
+  .topbar {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    height: auto;
+    padding: 6px 8px;
+  }
+
+  .topbar-spacer,
+  .topbar-divider {
+    display: none;
+  }
+
+  .topbar-group {
+    gap: 1px;
+  }
+
+  .file-group {
+    gap: 1px;
+    margin-left: auto;
+  }
+}
+
+/* Very short windows: let the tool rail scroll instead of hiding its lower tools. */
+@media (max-height: 420px) {
+  .rail {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rail-tools {
+    flex: 0 0 auto;
+  }
+
+  .tool-btn {
+    flex: 0 0 auto;
+    width: 36px;
+    height: 36px;
+  }
+}
+
 /* ==========================================================================
    Increased contrast
    ========================================================================== */
