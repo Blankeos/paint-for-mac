@@ -1,42 +1,36 @@
 {
-  "name": "tauri-solid",
-  "version": "0.0.0",
-  "description": "",
+  "name": "paint-for-mac",
+  "version": "1.0.0",
+  "description": "A tiny, joyful paint studio for Mac and the web — brushes, shapes, fill, selection, undo and PNG export.",
   "type": "module",
   "scripts": {
     "start": "vite",
     "dev": "vite",
     "build": "vite build",
     "serve": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run typecheck && bun test",
     "tauri": "tauri",
-    "preview-mac": "./src-tauri/target/release/bundle/macos/tauri-solid.app/Contents/MacOS/tauri-solid",
+    "preview-mac": "open \"src-tauri/target/release/bundle/macos/Paint for Mac.app\"",
     "outdated": "bunx npm-check-updates --format group --interactive"
   },
   "license": "MIT",
   "dependencies": {
-    "@corvu/tailwind": "^0.1.5",
     "@tauri-apps/api": "^1",
-    "corvu": "^0.7.1",
-    "fabric": "^6.3.0",
-    "panzoom": "^9.4.3",
     "solid-js": "^1.8.21"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^1",
     "@types/bun": "^1.1.6",
     "autoprefixer": "^10.4.20",
-    "clsx": "^2.1.1",
     "postcss": "^8.4.41",
     "prettier": "^3.3.3",
-    "prettier-plugin-tailwindcss": "^0.6.6",
-    "tailwind-merge": "^2.5.2",
     "tailwindcss": "^3.4.10",
-    "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.5.4",
     "vike": "^0.4.191",
     "vike-solid": "^0.7.2",
     "vite": "^5.4.2",
-    "vite-plugin-solid": "^2.10.2",
-    "vite-plugin-solid-svg": "^0.8.1"
+    "vite-plugin-solid": "^2.10.2"
   }
 }

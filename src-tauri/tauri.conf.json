@@ -6,22 +6,46 @@
     "distDir": "../dist/client"
   },
   "package": {
-    "productName": "tauri-solid",
-    "version": "0.0.0"
+    "productName": "Paint for Mac",
+    "version": "1.0.0"
   },
   "tauri": {
     "allowlist": {
       "all": false,
-      "shell": {
+      "dialog": {
         "all": false,
-        "open": true
+        "open": false,
+        "save": true,
+        "message": false,
+        "ask": false,
+        "confirm": false
+      },
+      "fs": {
+        "all": false,
+        "readFile": false,
+        "writeFile": true,
+        "readDir": false,
+        "copyFile": false,
+        "createDir": false,
+        "removeDir": false,
+        "removeFile": false,
+        "renameFile": false,
+        "exists": false,
+        "scope": []
       }
     },
     "windows": [
       {
-        "title": "tauri-solid",
-        "width": 800,
-        "height": 600
+        "title": "Paint for Mac",
+        "width": 1220,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "fileDropEnabled": false,
+        "theme": "Light"
       }
     ],
     "security": {
@@ -30,14 +54,22 @@
     "bundle": {
       "active": true,
       "targets": "all",
-      "identifier": "com.tauri-solid.dev",
+      "identifier": "com.blankeos.paintformac",
+      "publisher": "Carlo Blankeos",
+      "copyright": "Copyright © 2026 Carlo Blankeos",
+      "category": "GraphicsAndDesign",
+      "shortDescription": "A tiny, joyful paint studio for your desktop.",
+      "longDescription": "Paint for Mac is a focused paint studio with brushes, shapes, flood fill, a movable selection, undo/redo, clipboard support and PNG export.",
       "icon": [
         "icons/32x32.png",
         "icons/128x128.png",
         "icons/128x128@2x.png",
         "icons/icon.icns",
         "icons/icon.ico"
-      ]
+      ],
+      "macOS": {
+        "minimumSystemVersion": "10.15"
+      }
     }
   }
 }

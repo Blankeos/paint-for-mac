@@ -1,0 +1,1590 @@
+import { SnapshotHistory } from './history';
+import {
+  CANVAS_LIMITS,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clamp,
+  constrainEnd,
+  fileStem,
+  fitImageWithin,
+  floodFill,
+  hexToRgba,
+  isCanvasBlank,
+  normalizeHex,
+  normalizeRect,
+  resizePlacement,
+  rgbToHex,
+  validateCanvasSize,
+  type Anchor,
+  type Background,
+  type Point,
+  type Rect,
+  type ShapeStyle,
+  type ToolId,
+} from './paint';
+
+export type ToastTone = 'info' | 'success' | 'error';
+
+export type EngineState = {
+  width: number;
+  height: number;
+  background: Background;
+  docName: string;
+  dirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  zoom: number;
+  panX: number;
+  panY: number;
+  cursor: { x: number; y: number } | null;
+  hasSelection: boolean;
+  pngBytes: number | null;
+};
+
+export type EngineOptions = {
+  tool: ToolId;
+  color: string;
+  size: number;
+  shapeStyle: ShapeStyle;
+  fillTolerance: number;
+  initial: { width: number; height: number; background: Background; name: string; fitMaxZoom?: number };
+  onChange: (state: EngineState) => void;
+  onToast: (message: string, tone?: ToastTone) => void;
+  onColorPick: (hex: string) => void;
+};
+
+type Snapshot = {
+  id: number;
+  width: number;
+  height: number;
+  background: Background;
+  image: ImageData;
+};
+
+type Mode =
+  | { kind: 'idle' }
+  | {
+      kind: 'pan';
+      pointerId: number;
+      startVX: number;
+      startVY: number;
+      startPanX: number;
+      startPanY: number;
+    }
+  | {
+      kind: 'freehand';
+      pointerId: number;
+      lastPoint: Point;
+      lastMid: Point;
+      moved: boolean;
+    }
+  | {
+      kind: 'shape';
+      pointerId: number;
+      tool: 'line' | 'rect' | 'ellipse';
+      start: Point;
+      end: Point;
+      shift: boolean;
+    }
+  | { kind: 'marquee'; pointerId: number; start: Point; end: Point }
+  | {
+      kind: 'move-selection';
+      pointerId: number;
+      startDoc: Point;
+      startOffset: Point;
+      moved: boolean;
+    };
+
+type DecodedImage = {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  release: () => void;
+};
+
+const HISTORY_BUDGET_BYTES = 80 * 1024 * 1024;
+const TAU = Math.PI * 2;
+
+async function decodeImage(blob: Blob): Promise<DecodedImage> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        release: () => bitmap.close(),
+      };
+    } catch {
+      // Some formats (notably SVG in some engines) only decode through <img>.
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not decode image'));
+      img.src = url;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      release: () => URL.revokeObjectURL(url),
+    };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function pointInRect(point: Point, rect: Rect): boolean {
+  return (
+    point.x >= rect.x &&
+    point.y >= rect.y &&
+    point.x <= rect.x + rect.w &&
+    point.y <= rect.y + rect.h
+  );
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Could not encode PNG'));
+    }, 'image/png');
+  });
+}
+
+/**
+ * All canvas rendering and interaction lives here. Solid components only talk to
+ * this class through its small public API and receive snapshots via `onChange`.
+ */
+export class PaintEngine {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly opts: EngineOptions;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly history: SnapshotHistory<Snapshot>;
+  private readonly reducedMotion: boolean;
+
+  private base!: HTMLCanvasElement;
+  private baseCtx!: CanvasRenderingContext2D;
+  private width = 800;
+  private height = 600;
+  private background: Background = 'white';
+  private docName = 'Untitled';
+
+  private tool: ToolId;
+  private color: string;
+  private size: number;
+  private shapeStyle: ShapeStyle;
+  private fillTolerance: number;
+
+  private nextSnapshotId = 1;
+  private currentSnapshotId = 0;
+  private cleanSnapshotId = 0;
+  private pngBytes: number | null = null;
+  private pngTimer: ReturnType<typeof setTimeout> | null = null;
+  private pngToken = 0;
+
+  private vw = 0;
+  private vh = 0;
+  private dpr = 1;
+  private hasLayout = false;
+  private zoom = 1;
+  private panX = 0;
+  private panY = 0;
+  private fitMode = true;
+  private fitMaxZoom = 1;
+
+  private spaceHeld = false;
+  private mode: Mode = { kind: 'idle' };
+  private pointerView: Point | null = null;
+  private pointerDoc: Point | null = null;
+  private pointerInsidePaper = false;
+  private cursor: { x: number; y: number } | null = null;
+
+  // Selection state. `selRect` is the original marquee; `selOffset` is where the floating
+  // pixels currently sit, so the visible selection box is `selRect` shifted by `selOffset`.
+  private selRect: Rect | null = null;
+  private selOffset: Point = { x: 0, y: 0 };
+  private floating: HTMLCanvasElement | null = null;
+  private captureBase: ImageData | null = null;
+
+  private antsRaf: number | null = null;
+  private antsPhase = 0;
+  private renderRaf: number | null = null;
+  private checker: CanvasPattern | null = null;
+
+  private resizeObserver: ResizeObserver | null = null;
+  private destroyed = false;
+
+  constructor(canvas: HTMLCanvasElement, opts: EngineOptions) {
+    this.canvas = canvas;
+    this.opts = opts;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas is not available');
+    this.ctx = ctx;
+
+    this.tool = opts.tool;
+    this.color = normalizeHex(opts.color) ?? '#d9532b';
+    this.size = opts.size;
+    this.shapeStyle = opts.shapeStyle;
+    this.fillTolerance = opts.fillTolerance;
+    this.reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    this.history = new SnapshotHistory<Snapshot>(
+      HISTORY_BUDGET_BYTES,
+      (snapshot) => snapshot.image.data.byteLength
+    );
+
+    const initial = opts.initial;
+    this.createDocument(
+      clamp(Math.round(initial.width), CANVAS_LIMITS.min, CANVAS_LIMITS.max),
+      clamp(Math.round(initial.height), CANVAS_LIMITS.min, CANVAS_LIMITS.max),
+      initial.background,
+      initial.name
+    );
+    this.fitMaxZoom = initial.fitMaxZoom ?? 1;
+
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    this.canvas.addEventListener('pointerleave', this.onPointerLeave);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('blur', this.onWindowBlur);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.resizeWorkspace());
+      this.resizeObserver.observe(this.canvas);
+    }
+
+    this.resizeWorkspace();
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.pngToken += 1;
+    if (this.pngTimer) clearTimeout(this.pngTimer);
+    if (this.renderRaf !== null) cancelAnimationFrame(this.renderRaf);
+    if (this.antsRaf !== null) cancelAnimationFrame(this.antsRaf);
+    this.resizeObserver?.disconnect();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('blur', this.onWindowBlur);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public options & state
+  // ---------------------------------------------------------------------------
+
+  setOptions(next: {
+    tool: ToolId;
+    color: string;
+    size: number;
+    shapeStyle: ShapeStyle;
+    fillTolerance: number;
+  }) {
+    const toolChanged = next.tool !== this.tool;
+    if (toolChanged && next.tool !== 'select' && this.hasSelection()) {
+      this.finalizeSelection();
+    }
+    this.tool = next.tool;
+    this.color = normalizeHex(next.color) ?? this.color;
+    this.size = clamp(next.size, 1, 96);
+    this.shapeStyle = next.shapeStyle;
+    this.fillTolerance = clamp(next.fillTolerance, 0, 255);
+    this.updateCursorCss();
+    this.requestRender();
+  }
+
+  setSpaceHeld(held: boolean) {
+    if (this.spaceHeld === held) return;
+    this.spaceHeld = held;
+    this.updateCursorCss();
+    this.requestRender();
+  }
+
+  fit() {
+    this.fitToView(8);
+    this.requestRender();
+    this.emit();
+  }
+
+  actualSize() {
+    this.zoom = 1;
+    this.panX = Math.round((this.vw - this.width) / 2);
+    this.panY = Math.round((this.vh - this.height) / 2);
+    this.fitMode = false;
+    this.requestRender();
+    this.emit();
+  }
+
+  zoomStep(direction: 1 | -1) {
+    const factor = direction > 0 ? 1.25 : 0.8;
+    this.zoomAt(this.zoom * factor, this.vw / 2, this.vh / 2);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Documents
+  // ---------------------------------------------------------------------------
+
+  private createBaseCanvas(width: number, height: number, background: Background) {
+    const base = document.createElement('canvas');
+    base.width = width;
+    base.height = height;
+    const ctx = base.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('2D canvas is not available');
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    if (background === 'white') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      ctx.clearRect(0, 0, width, height);
+    }
+    ctx.restore();
+    return { base, ctx };
+  }
+
+  private createDocument(width: number, height: number, background: Background, name: string) {
+    const { base, ctx } = this.createBaseCanvas(width, height, background);
+    this.base = base;
+    this.baseCtx = ctx;
+    this.width = width;
+    this.height = height;
+    this.background = background;
+    this.docName = name;
+    this.mode = { kind: 'idle' };
+    this.resetSelectionState();
+    this.checker = null;
+    const snapshot = this.takeSnapshot();
+    this.history.reset(snapshot);
+    this.currentSnapshotId = snapshot.id;
+    this.cleanSnapshotId = snapshot.id;
+    this.fitMode = true;
+    this.fitMaxZoom = 1;
+    if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    this.schedulePngSize();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  newDocument(width: number, height: number, background: Background, name = 'Untitled') {
+    const error = validateCanvasSize(width, height);
+    if (error) throw new Error(error);
+    this.createDocument(width, height, background, name);
+  }
+
+  async loadImage(
+    blob: Blob,
+    fallbackName = 'Imported image'
+  ): Promise<{ width: number; height: number; scaled: boolean }> {
+    const decoded = await decodeImage(blob);
+    try {
+      if (!decoded.width || !decoded.height) throw new Error('Image has no dimensions');
+      const fit = fitImageWithin(decoded.width, decoded.height);
+      const { base, ctx } = this.createBaseCanvas(fit.width, fit.height, 'transparent');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(decoded.source, 0, 0, fit.width, fit.height);
+
+      let hasTransparency = false;
+      const pixels = ctx.getImageData(0, 0, fit.width, fit.height).data;
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 255) {
+          hasTransparency = true;
+          break;
+        }
+      }
+
+      this.base = base;
+      this.baseCtx = ctx;
+      this.width = fit.width;
+      this.height = fit.height;
+      this.background = hasTransparency ? 'transparent' : 'white';
+      this.docName = fileStem(fallbackName);
+      this.mode = { kind: 'idle' };
+      this.resetSelectionState();
+      this.checker = null;
+
+      const snapshot = this.takeSnapshot();
+      this.history.reset(snapshot);
+      this.currentSnapshotId = snapshot.id;
+      this.cleanSnapshotId = snapshot.id;
+      this.fitMode = true;
+      this.fitMaxZoom = 1;
+      if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+      this.schedulePngSize();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return fit;
+    } finally {
+      decoded.release();
+    }
+  }
+
+  resizeCanvas(width: number, height: number, anchor: Anchor) {
+    const error = validateCanvasSize(width, height);
+    if (error) throw new Error(error);
+    if (this.mode.kind !== 'idle') return;
+    if (this.floating) this.cancelSelection();
+    else if (this.selRect) this.resetSelectionState();
+
+    const placement = resizePlacement(this.width, this.height, width, height, anchor);
+    const { base, ctx } = this.createBaseCanvas(width, height, this.background);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      this.base,
+      placement.sx,
+      placement.sy,
+      placement.sw,
+      placement.sh,
+      placement.dx,
+      placement.dy,
+      placement.sw,
+      placement.sh
+    );
+
+    this.base = base;
+    this.baseCtx = ctx;
+    this.width = width;
+    this.height = height;
+    this.checker = null;
+    this.pushHistory();
+    this.fitMode = true;
+    this.fitMaxZoom = 1;
+    if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  clearCanvas(): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.floating) this.cancelSelection();
+    else if (this.selRect) this.resetSelectionState();
+
+    const image = this.baseCtx.getImageData(0, 0, this.width, this.height);
+    if (isCanvasBlank(image.data, this.background)) return false;
+
+    this.baseCtx.save();
+    this.baseCtx.globalCompositeOperation = 'source-over';
+    if (this.background === 'white') {
+      this.baseCtx.fillStyle = '#ffffff';
+      this.baseCtx.fillRect(0, 0, this.width, this.height);
+    } else {
+      this.baseCtx.clearRect(0, 0, this.width, this.height);
+    }
+    this.baseCtx.restore();
+    this.pushHistory();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  undo() {
+    if (this.mode.kind !== 'idle') return;
+    if (this.floating) {
+      this.finalizeSelection();
+    } else if (this.selRect) {
+      this.resetSelectionState();
+    }
+    const snapshot = this.history.undo();
+    if (!snapshot) return;
+    const dimsChanged = snapshot.width !== this.width || snapshot.height !== this.height;
+    this.applySnapshot(snapshot);
+    this.currentSnapshotId = snapshot.id;
+    if (dimsChanged) {
+      this.fitMode = true;
+      this.fitMaxZoom = 1;
+      if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    }
+    this.schedulePngSize();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  redo() {
+    if (this.mode.kind !== 'idle') return;
+    if (this.floating) {
+      this.cancelSelection();
+    } else if (this.selRect) {
+      this.resetSelectionState();
+    }
+    const snapshot = this.history.redo();
+    if (!snapshot) return;
+    const dimsChanged = snapshot.width !== this.width || snapshot.height !== this.height;
+    this.applySnapshot(snapshot);
+    this.currentSnapshotId = snapshot.id;
+    if (dimsChanged) {
+      this.fitMode = true;
+      this.fitMaxZoom = 1;
+      if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    }
+    this.schedulePngSize();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  async exportBlob(): Promise<Blob> {
+    return canvasToBlob(this.flattenToCanvas());
+  }
+
+  /**
+   * Copies the active selection (or the entire flattened canvas) as a PNG blob.
+   */
+  async copyBlob(
+    selectionOnly: boolean
+  ): Promise<{ blob: Blob; width: number; height: number; scope: 'selection' | 'canvas' } | null> {
+    const visual = this.visualSelection();
+    if (selectionOnly && visual) {
+      if (this.floating) {
+        const out = document.createElement('canvas');
+        out.width = this.floating.width;
+        out.height = this.floating.height;
+        out.getContext('2d')?.drawImage(this.floating, 0, 0);
+        return { blob: await canvasToBlob(out), width: out.width, height: out.height, scope: 'selection' };
+      }
+      const x = clamp(Math.round(visual.x), 0, this.width - 1);
+      const y = clamp(Math.round(visual.y), 0, this.height - 1);
+      const w = clamp(Math.round(visual.w), 1, this.width - x);
+      const h = clamp(Math.round(visual.h), 1, this.height - y);
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      out.getContext('2d')?.drawImage(this.base, x, y, w, h, 0, 0, w, h);
+      return { blob: await canvasToBlob(out), width: w, height: h, scope: 'selection' };
+    }
+    const out = this.flattenToCanvas();
+    return { blob: await canvasToBlob(out), width: out.width, height: out.height, scope: 'canvas' };
+  }
+
+  private flattenToCanvas(): HTMLCanvasElement {
+    const out = document.createElement('canvas');
+    out.width = this.width;
+    out.height = this.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) throw new Error('2D canvas is not available');
+    ctx.drawImage(this.base, 0, 0);
+    if (this.floating && this.selRect) {
+      ctx.drawImage(this.floating, this.selRect.x + this.selOffset.x, this.selRect.y + this.selOffset.y);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Selection
+  // ---------------------------------------------------------------------------
+
+  hasSelection(): boolean {
+    return this.visualSelection() !== null;
+  }
+
+  private visualSelection(): Rect | null {
+    if (!this.selRect) return null;
+    if (this.selRect.w < 1 || this.selRect.h < 1) return null;
+    return {
+      x: Math.round(this.selRect.x) + this.selOffset.x,
+      y: Math.round(this.selRect.y) + this.selOffset.y,
+      w: Math.round(this.selRect.w),
+      h: Math.round(this.selRect.h),
+    };
+  }
+
+  selectAll() {
+    if (this.mode.kind !== 'idle') return;
+    if (this.floating) this.finalizeSelection();
+    else if (this.selRect) this.resetSelectionState();
+    this.selRect = { x: 0, y: 0, w: this.width, h: this.height };
+    this.selOffset = { x: 0, y: 0 };
+    this.startAnts();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  /** Applies (stamps) a floating selection, or simply clears a marquee. */
+  applySelection() {
+    if (this.mode.kind !== 'idle') return;
+    if (this.hasSelection()) this.finalizeSelection();
+  }
+
+  cancelSelection() {
+    if (this.mode.kind !== 'idle') return;
+    if (this.floating && this.captureBase) {
+      // Put the cut pixels back exactly where they were.
+      this.baseCtx.putImageData(this.captureBase, 0, 0);
+      this.resetSelectionState();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+    } else if (this.selRect) {
+      this.resetSelectionState();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+    }
+  }
+
+  deleteSelection(): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    const visual = this.visualSelection();
+    if (!visual) return false;
+
+    if (this.floating) {
+      // The cut already removed the pixels from their original spot; drop the floating copy.
+      this.floating = null;
+      this.captureBase = null;
+      this.selRect = null;
+      this.selOffset = { x: 0, y: 0 };
+      this.stopAnts();
+      this.pushHistory();
+    } else {
+      const x = clamp(Math.round(visual.x), 0, this.width - 1);
+      const y = clamp(Math.round(visual.y), 0, this.height - 1);
+      const w = clamp(Math.round(visual.w), 1, this.width - x);
+      const h = clamp(Math.round(visual.h), 1, this.height - y);
+      this.fillRegion(x, y, w, h);
+      this.resetSelectionState();
+      this.pushHistory();
+    }
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  private fillRegion(x: number, y: number, w: number, h: number) {
+    const ctx = this.baseCtx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    if (this.background === 'white') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x, y, w, h);
+    } else {
+      ctx.clearRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  private cutSelectionToFloating() {
+    const rect = this.visualSelection();
+    if (!rect) return;
+    const float = document.createElement('canvas');
+    float.width = rect.w;
+    float.height = rect.h;
+    float.getContext('2d')?.drawImage(this.base, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    this.captureBase = this.baseCtx.getImageData(0, 0, this.width, this.height);
+    this.fillRegion(rect.x, rect.y, rect.w, rect.h);
+    this.floating = float;
+    this.selRect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    this.selOffset = { x: 0, y: 0 };
+  }
+
+  private finalizeSelection() {
+    if (!this.selRect) return;
+    if (this.floating) {
+      const moved = this.selOffset.x !== 0 || this.selOffset.y !== 0;
+      if (moved) {
+        const ctx = this.baseCtx;
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(this.floating, this.selRect.x + this.selOffset.x, this.selRect.y + this.selOffset.y);
+        ctx.restore();
+        this.floating = null;
+        this.captureBase = null;
+        this.selRect = null;
+        this.selOffset = { x: 0, y: 0 };
+        this.stopAnts();
+        this.pushHistory();
+      } else {
+        // The selection was picked up and never moved: put it back without adding history.
+        if (this.captureBase) this.baseCtx.putImageData(this.captureBase, 0, 0);
+        this.resetSelectionState();
+      }
+    } else {
+      this.resetSelectionState();
+    }
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
+
+  private resetSelectionState() {
+    this.selRect = null;
+    this.selOffset = { x: 0, y: 0 };
+    this.floating = null;
+    this.captureBase = null;
+    this.stopAnts();
+  }
+
+  // ---------------------------------------------------------------------------
+  // History helpers
+  // ---------------------------------------------------------------------------
+
+  private takeSnapshot(): Snapshot {
+    return {
+      id: this.nextSnapshotId++,
+      width: this.width,
+      height: this.height,
+      background: this.background,
+      image: this.baseCtx.getImageData(0, 0, this.width, this.height),
+    };
+  }
+
+  private pushHistory() {
+    const snapshot = this.takeSnapshot();
+    this.history.push(snapshot);
+    this.currentSnapshotId = snapshot.id;
+    this.schedulePngSize();
+  }
+
+  private applySnapshot(snapshot: Snapshot) {
+    this.resetSelectionState();
+    this.background = snapshot.background;
+    if (this.width !== snapshot.width || this.height !== snapshot.height) {
+      this.width = snapshot.width;
+      this.height = snapshot.height;
+      this.base.width = snapshot.width;
+      this.base.height = snapshot.height;
+      this.checker = null;
+    }
+    this.baseCtx.putImageData(snapshot.image, 0, 0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Workspace layout, zoom and pan
+  // ---------------------------------------------------------------------------
+
+  resizeWorkspace() {
+    if (this.destroyed) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const vw = Math.max(1, Math.round(rect.width));
+    const vh = Math.max(1, Math.round(rect.height));
+    const oldVw = this.vw;
+    const oldVh = this.vh;
+    const hadLayout = this.hasLayout;
+
+    this.dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    this.vw = vw;
+    this.vh = vh;
+    const backingW = Math.round(vw * this.dpr);
+    const backingH = Math.round(vh * this.dpr);
+    if (this.canvas.width !== backingW || this.canvas.height !== backingH) {
+      this.canvas.width = backingW;
+      this.canvas.height = backingH;
+    }
+
+    if (!hadLayout) {
+      this.hasLayout = true;
+      this.fitToView(this.fitMaxZoom);
+    } else if (this.fitMode) {
+      this.fitToView(this.fitMaxZoom);
+    } else {
+      this.panX = Math.round(this.panX + (vw - oldVw) / 2);
+      this.panY = Math.round(this.panY + (vh - oldVh) / 2);
+    }
+    this.requestRender();
+    this.emit();
+  }
+
+  private fitToView(maxZoom: number) {
+    this.fitMode = true;
+    this.fitMaxZoom = maxZoom;
+    if (!this.hasLayout) return;
+    const pad = clamp(Math.min(this.vw, this.vh) * 0.075, 22, 56);
+    const availW = Math.max(1, this.vw - pad * 2);
+    const availH = Math.max(1, this.vh - pad * 2);
+    const scale = Math.min(availW / this.width, availH / this.height, maxZoom);
+    this.zoom = clamp(scale, MIN_ZOOM, MAX_ZOOM);
+    this.panX = Math.round((this.vw - this.width * this.zoom) / 2);
+    this.panY = Math.round((this.vh - this.height * this.zoom) / 2);
+  }
+
+  private zoomAt(nextZoom: number, anchorX: number, anchorY: number) {
+    const target = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
+    if (Math.abs(target - this.zoom) < 0.0001) return;
+    const docX = (anchorX - this.panX) / this.zoom;
+    const docY = (anchorY - this.panY) / this.zoom;
+    this.zoom = target;
+    this.panX = Math.round(anchorX - docX * target);
+    this.panY = Math.round(anchorY - docY * target);
+    this.fitMode = false;
+    this.requestRender();
+    this.emit();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pointer + wheel handling
+  // ---------------------------------------------------------------------------
+
+  private viewPos(event: { clientX: number; clientY: number }): Point {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  private toDoc(view: Point): Point {
+    return { x: (view.x - this.panX) / this.zoom, y: (view.y - this.panY) / this.zoom };
+  }
+
+  private clampToDoc(point: Point): Point {
+    return { x: clamp(point.x, 0, this.width), y: clamp(point.y, 0, this.height) };
+  }
+
+  private isInsideDoc(point: Point): boolean {
+    return point.x >= 0 && point.y >= 0 && point.x <= this.width && point.y <= this.height;
+  }
+
+  private updateCursorFromDoc(doc: Point, inside: boolean): boolean {
+    const next =
+      inside && this.isInsideDoc(doc)
+        ? {
+            x: clamp(Math.floor(doc.x), 0, this.width - 1),
+            y: clamp(Math.floor(doc.y), 0, this.height - 1),
+          }
+        : null;
+    const changed =
+      (next === null) !== (this.cursor === null) ||
+      (next !== null && this.cursor !== null && (next.x !== this.cursor.x || next.y !== this.cursor.y));
+    this.cursor = next;
+    this.pointerInsidePaper = inside && this.isInsideDoc(doc);
+    this.pointerDoc = doc;
+    return changed;
+  }
+
+  private updateCursorCss() {
+    let cursor = 'default';
+    const mode = this.mode.kind;
+    const paintTool = this.tool === 'pencil' || this.tool === 'brush' || this.tool === 'eraser';
+
+    if (mode === 'pan') {
+      cursor = 'grabbing';
+    } else if (mode === 'move-selection') {
+      cursor = 'move';
+    } else if (this.spaceHeld) {
+      cursor = 'grab';
+    } else if (mode === 'idle' && paintTool && this.pointerInsidePaper) {
+      cursor = 'none';
+    } else if (this.tool === 'hand') {
+      cursor = 'grab';
+    } else if (this.tool === 'select') {
+      const visual = this.visualSelection();
+      cursor =
+        visual && this.pointerInsidePaper && this.pointerDoc && pointInRect(this.pointerDoc, visual)
+          ? 'move'
+          : 'default';
+    } else if (this.tool === 'eyedropper' || this.tool === 'fill') {
+      cursor = 'crosshair';
+    } else if (this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') {
+      cursor = this.pointerInsidePaper ? 'crosshair' : 'default';
+    }
+    if (this.canvas.style.cursor !== cursor) this.canvas.style.cursor = cursor;
+  }
+
+  private onContextMenu = (event: Event) => {
+    event.preventDefault();
+  };
+
+  private onWindowBlur = () => {
+    if (this.spaceHeld) {
+      this.spaceHeld = false;
+      this.updateCursorCss();
+      this.requestRender();
+    }
+  };
+
+  private onPointerDown = (event: PointerEvent) => {
+    if (this.mode.kind !== 'idle') return;
+    if (event.button !== 0 && event.button !== 1) return;
+
+    this.canvas.focus({ preventScroll: true });
+    const view = this.viewPos(event);
+    const doc = this.toDoc(view);
+    const inside = this.isInsideDoc(doc);
+    this.updateCursorFromDoc(doc, inside);
+
+    // Pan: middle mouse, Space + drag, or the Pan tool.
+    if (event.button === 1 || this.spaceHeld || (this.tool === 'hand' && event.button === 0)) {
+      event.preventDefault();
+      this.capturePointer(event.pointerId);
+      this.mode = {
+        kind: 'pan',
+        pointerId: event.pointerId,
+        startVX: view.x,
+        startVY: view.y,
+        startPanX: this.panX,
+        startPanY: this.panY,
+      };
+      this.fitMode = false;
+      this.updateCursorCss();
+      this.requestRender();
+      return;
+    }
+
+    if (event.button !== 0) return;
+
+    if (this.tool === 'select') {
+      this.handleSelectDown(event, doc, inside);
+      return;
+    }
+
+    if (!inside) return;
+    event.preventDefault();
+
+    // Alt-click is a quick eyedropper from any paint tool.
+    if (event.altKey) {
+      this.pickColorAt(doc);
+      return;
+    }
+
+    if (this.tool === 'eyedropper') {
+      this.pickColorAt(doc);
+      return;
+    }
+
+    if (this.tool === 'fill') {
+      this.applyFillAt(doc);
+      return;
+    }
+
+    const point = this.clampToDoc(doc);
+
+    if (this.tool === 'pencil' || this.tool === 'brush' || this.tool === 'eraser') {
+      this.capturePointer(event.pointerId);
+      this.mode = {
+        kind: 'freehand',
+        pointerId: event.pointerId,
+        lastPoint: point,
+        lastMid: point,
+        moved: false,
+      };
+      this.prepareStroke(this.tool === 'eraser');
+      this.drawDot(point);
+      this.updateCursorCss();
+      this.requestRender();
+      return;
+    }
+
+    if (this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') {
+      this.capturePointer(event.pointerId);
+      this.mode = {
+        kind: 'shape',
+        pointerId: event.pointerId,
+        tool: this.tool,
+        start: point,
+        end: point,
+        shift: event.shiftKey,
+      };
+      this.updateCursorCss();
+      this.requestRender();
+    }
+  };
+
+  private handleSelectDown(event: PointerEvent, doc: Point, inside: boolean) {
+    const visual = this.visualSelection();
+    const point = this.clampToDoc(doc);
+
+    if (visual && inside && pointInRect(doc, visual)) {
+      event.preventDefault();
+      this.capturePointer(event.pointerId);
+      if (!this.floating) this.cutSelectionToFloating();
+      this.mode = {
+        kind: 'move-selection',
+        pointerId: event.pointerId,
+        startDoc: point,
+        startOffset: { ...this.selOffset },
+        moved: false,
+      };
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return;
+    }
+
+    // A click outside the active selection commits it first (and then starts a new marquee).
+    if (this.selRect) {
+      if (this.floating) this.finalizeSelection();
+      else this.resetSelectionState();
+    }
+
+    if (!inside) {
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return;
+    }
+
+    event.preventDefault();
+    this.capturePointer(event.pointerId);
+    this.mode = { kind: 'marquee', pointerId: event.pointerId, start: point, end: point };
+    this.selRect = { x: point.x, y: point.y, w: 0, h: 0 };
+    this.selOffset = { x: 0, y: 0 };
+    this.floating = null;
+    this.captureBase = null;
+    this.startAnts();
+    this.updateCursorCss();
+    this.requestRender();
+  }
+
+  private capturePointer(pointerId: number) {
+    try {
+      this.canvas.setPointerCapture(pointerId);
+    } catch {
+      // Some synthetic pointers cannot be captured; drag still works inside the canvas.
+    }
+  }
+
+  private releasePointer(pointerId: number) {
+    try {
+      if (this.canvas.hasPointerCapture(pointerId)) this.canvas.releasePointerCapture(pointerId);
+    } catch {
+      // Ignore.
+    }
+  }
+
+  private onPointerMove = (event: PointerEvent) => {
+    const view = this.viewPos(event);
+    const doc = this.toDoc(view);
+    const inside = this.isInsideDoc(doc);
+    this.pointerView = view;
+    const cursorChanged = this.updateCursorFromDoc(doc, inside);
+    const mode = this.mode;
+
+    if (mode.kind === 'idle') {
+      this.updateCursorCss();
+      this.requestRender();
+      if (cursorChanged) this.emit();
+      return;
+    }
+
+    if (mode.pointerId !== event.pointerId) return;
+
+    switch (mode.kind) {
+      case 'pan': {
+        this.panX = Math.round(mode.startPanX + (view.x - mode.startVX));
+        this.panY = Math.round(mode.startPanY + (view.y - mode.startVY));
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'freehand': {
+        const point = this.clampToDoc(doc);
+        this.strokeSegment(point);
+        mode.lastPoint = point;
+        mode.moved = true;
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'shape': {
+        const point = this.clampToDoc(doc);
+        mode.end = constrainEnd(mode.tool, mode.start, point, event.shiftKey);
+        mode.shift = event.shiftKey;
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'marquee': {
+        mode.end = this.clampToDoc(doc);
+        this.selRect = normalizeRect(mode.start, mode.end);
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'move-selection': {
+        const point = this.clampToDoc(doc);
+        const dx = Math.round(point.x - mode.startDoc.x);
+        const dy = Math.round(point.y - mode.startDoc.y);
+        this.selOffset = { x: mode.startOffset.x + dx, y: mode.startOffset.y + dy };
+        if (dx !== 0 || dy !== 0) mode.moved = true;
+        this.requestRender();
+        this.emit();
+        break;
+      }
+    }
+  };
+
+  private onPointerUp = (event: PointerEvent) => {
+    const mode = this.mode;
+    if (mode.kind === 'idle' || mode.pointerId !== event.pointerId) return;
+
+    this.releasePointer(event.pointerId);
+    const view = this.viewPos(event);
+    const doc = this.toDoc(view);
+    const inside = this.isInsideDoc(doc);
+    this.pointerView = view;
+    this.updateCursorFromDoc(doc, inside);
+
+    switch (mode.kind) {
+      case 'pan': {
+        this.mode = { kind: 'idle' };
+        this.updateCursorCss();
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'freehand': {
+        const point = this.clampToDoc(doc);
+        this.strokeSegment(point);
+        this.baseCtx.restore();
+        this.baseCtx.globalCompositeOperation = 'source-over';
+        this.mode = { kind: 'idle' };
+        this.pushHistory();
+        this.updateCursorCss();
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'shape': {
+        const point = this.clampToDoc(doc);
+        mode.end = constrainEnd(mode.tool, mode.start, point, event.shiftKey);
+        const drew = this.commitShape(mode.tool, mode.start, mode.end);
+        this.mode = { kind: 'idle' };
+        this.updateCursorCss();
+        if (drew) {
+          this.pushHistory();
+          this.emit();
+        } else {
+          this.emit();
+        }
+        this.requestRender();
+        break;
+      }
+      case 'marquee': {
+        const rect = normalizeRect(mode.start, mode.end);
+        const rounded: Rect = {
+          x: clamp(Math.round(rect.x), 0, this.width),
+          y: clamp(Math.round(rect.y), 0, this.height),
+          w: Math.max(0, Math.round(rect.w)),
+          h: Math.max(0, Math.round(rect.h)),
+        };
+        rounded.w = Math.min(rounded.w, this.width - rounded.x);
+        rounded.h = Math.min(rounded.h, this.height - rounded.y);
+        this.mode = { kind: 'idle' };
+        if (rounded.w >= 2 && rounded.h >= 2) {
+          this.selRect = rounded;
+          this.selOffset = { x: 0, y: 0 };
+          this.startAnts();
+        } else {
+          this.resetSelectionState();
+        }
+        this.updateCursorCss();
+        this.requestRender();
+        this.emit();
+        break;
+      }
+      case 'move-selection': {
+        this.mode = { kind: 'idle' };
+        this.updateCursorCss();
+        this.requestRender();
+        this.emit();
+        break;
+      }
+    }
+  };
+
+  private onPointerLeave = () => {
+    if (this.mode.kind !== 'idle') return;
+    this.pointerView = null;
+    this.pointerInsidePaper = false;
+    this.pointerDoc = null;
+    const changed = this.cursor !== null;
+    this.cursor = null;
+    this.updateCursorCss();
+    this.requestRender();
+    if (changed) this.emit();
+  };
+
+  private onWheel = (event: WheelEvent) => {
+    event.preventDefault();
+    let dx = event.deltaX;
+    let dy = event.deltaY;
+    if (event.deltaMode === 1) {
+      dx *= 16;
+      dy *= 16;
+    } else if (event.deltaMode === 2) {
+      dx *= this.vh;
+      dy *= this.vh;
+    }
+
+    if (event.ctrlKey || event.metaKey) {
+      const factor = Math.exp(-dy * (event.ctrlKey ? 0.0025 : 0.002));
+      this.zoomAt(this.zoom * factor, event.clientX - this.canvas.getBoundingClientRect().left, event.clientY - this.canvas.getBoundingClientRect().top);
+      return;
+    }
+
+    if (event.shiftKey && dx === 0) {
+      dx = dy;
+      dy = 0;
+    }
+    this.panX = Math.round(this.panX - dx);
+    this.panY = Math.round(this.panY - dy);
+    this.fitMode = false;
+    this.requestRender();
+    this.emit();
+  };
+
+  // ---------------------------------------------------------------------------
+  // Painting
+  // ---------------------------------------------------------------------------
+
+  private prepareStroke(eraser: boolean) {
+    const ctx = this.baseCtx;
+    ctx.save();
+    ctx.globalCompositeOperation =
+      eraser && this.background === 'transparent' ? 'destination-out' : 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, this.size);
+    const paint = eraser ? (this.background === 'white' ? '#ffffff' : '#000000') : this.color;
+    ctx.strokeStyle = paint;
+    ctx.fillStyle = paint;
+  }
+
+  private drawDot(point: Point) {
+    const ctx = this.baseCtx;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, Math.max(0.5, Math.max(1, this.size) / 2), 0, TAU);
+    ctx.fill();
+  }
+
+  private strokeSegment(point: Point) {
+    const mode = this.mode;
+    if (mode.kind !== 'freehand') return;
+    const last = mode.lastPoint;
+    const mid = { x: (last.x + point.x) / 2, y: (last.y + point.y) / 2 };
+    const ctx = this.baseCtx;
+    ctx.beginPath();
+    ctx.moveTo(mode.lastMid.x, mode.lastMid.y);
+    ctx.quadraticCurveTo(last.x, last.y, mid.x, mid.y);
+    ctx.stroke();
+    mode.lastPoint = point;
+    mode.lastMid = mid;
+  }
+
+  private drawShape(
+    ctx: CanvasRenderingContext2D,
+    tool: 'line' | 'rect' | 'ellipse',
+    start: Point,
+    end: Point
+  ) {
+    const lineWidth = Math.max(1, this.size);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = this.color;
+    ctx.fillStyle = this.color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+
+    if (tool === 'line') {
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+    } else if (tool === 'rect') {
+      const rect = normalizeRect(start, end);
+      if (this.shapeStyle === 'filled') {
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      } else {
+        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+      }
+    } else {
+      const rect = normalizeRect(start, end);
+      ctx.ellipse(
+        rect.x + rect.w / 2,
+        rect.y + rect.h / 2,
+        Math.max(0.01, rect.w / 2),
+        Math.max(0.01, rect.h / 2),
+        0,
+        0,
+        TAU
+      );
+      if (this.shapeStyle === 'filled') ctx.fill();
+      else ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private commitShape(tool: 'line' | 'rect' | 'ellipse', start: Point, end: Point): boolean {
+    const rect = normalizeRect(start, end);
+    if (tool === 'line') {
+      if (Math.hypot(end.x - start.x, end.y - start.y) < 0.75) return false;
+    } else if (rect.w < 0.75 || rect.h < 0.75) {
+      return false;
+    }
+    this.drawShape(this.baseCtx, tool, start, end);
+    return true;
+  }
+
+  private applyFillAt(doc: Point) {
+    const x = clamp(Math.floor(doc.x), 0, this.width - 1);
+    const y = clamp(Math.floor(doc.y), 0, this.height - 1);
+    const image = this.baseCtx.getImageData(0, 0, this.width, this.height);
+    const changed = floodFill(
+      image.data,
+      this.width,
+      this.height,
+      x,
+      y,
+      hexToRgba(this.color),
+      this.fillTolerance
+    );
+    if (!changed) {
+      this.opts.onToast('That area is already filled with this color.', 'info');
+      return;
+    }
+    this.baseCtx.putImageData(image, 0, 0);
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+  }
+
+  private pickColorAt(doc: Point) {
+    const x = clamp(Math.floor(doc.x), 0, this.width - 1);
+    const y = clamp(Math.floor(doc.y), 0, this.height - 1);
+    const pixel = this.baseCtx.getImageData(x, y, 1, 1).data;
+    if (pixel[3] < 8) {
+      this.opts.onToast('That spot is transparent — try a painted pixel.', 'info');
+      return;
+    }
+    const alpha = pixel[3] / 255;
+    const hex = rgbToHex(
+      pixel[0] * alpha + 255 * (1 - alpha),
+      pixel[1] * alpha + 255 * (1 - alpha),
+      pixel[2] * alpha + 255 * (1 - alpha)
+    );
+    this.opts.onColorPick(hex);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering
+  // ---------------------------------------------------------------------------
+
+  private requestRender() {
+    if (this.renderRaf !== null || this.destroyed) return;
+    this.renderRaf = requestAnimationFrame(() => {
+      this.renderRaf = null;
+      this.render();
+    });
+  }
+
+  private getChecker(): CanvasPattern | null {
+    if (this.checker) return this.checker;
+    const tile = document.createElement('canvas');
+    tile.width = 16;
+    tile.height = 16;
+    const ctx = tile.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#f7f4ee';
+    ctx.fillRect(0, 0, 16, 16);
+    ctx.fillStyle = '#e4ded4';
+    ctx.fillRect(0, 0, 8, 8);
+    ctx.fillRect(8, 8, 8, 8);
+    this.checker = this.ctx.createPattern(tile, 'repeat');
+    return this.checker;
+  }
+
+  private render() {
+    if (this.destroyed || !this.hasLayout) return;
+    const ctx = this.ctx;
+    const dpr = this.dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, this.vw, this.vh);
+
+    const x = this.panX;
+    const y = this.panY;
+    const w = this.width * this.zoom;
+    const h = this.height * this.zoom;
+
+    // Paper + soft shadow.
+    ctx.save();
+    ctx.shadowColor = 'rgba(48, 35, 20, 0.26)';
+    ctx.shadowBlur = 34;
+    ctx.shadowOffsetY = 14;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    if (this.background === 'transparent') {
+      const pattern = this.getChecker();
+      if (pattern) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+    }
+
+    ctx.imageSmoothingEnabled = this.zoom < 1;
+    ctx.imageSmoothingQuality = this.zoom < 1 ? 'high' : 'low';
+    ctx.drawImage(this.base, x, y, w, h);
+
+    if (this.floating && this.selRect) {
+      ctx.imageSmoothingEnabled = this.zoom < 1;
+      ctx.drawImage(
+        this.floating,
+        x + (this.selRect.x + this.selOffset.x) * this.zoom,
+        y + (this.selRect.y + this.selOffset.y) * this.zoom,
+        this.selRect.w * this.zoom,
+        this.selRect.h * this.zoom
+      );
+    }
+
+    // Live shape preview.
+    if (this.mode.kind === 'shape') {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(this.zoom, this.zoom);
+      this.drawShape(ctx, this.mode.tool, this.mode.start, this.mode.end);
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // Crisp hairline border around the paper.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(48, 35, 20, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+    ctx.restore();
+
+    // Marching-ants selection box.
+    const visual = this.visualSelection();
+    if (visual) {
+      const sx = x + visual.x * this.zoom;
+      const sy = y + visual.y * this.zoom;
+      const sw = visual.w * this.zoom;
+      const sh = visual.h * this.zoom;
+      ctx.save();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.setLineDash([]);
+      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
+      ctx.strokeStyle = '#1d1b18';
+      ctx.setLineDash([5, 5]);
+      ctx.lineDashOffset = -this.antsPhase;
+      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
+      ctx.restore();
+    }
+
+    // Circular brush cursor.
+    const paintTool = this.tool === 'pencil' || this.tool === 'brush' || this.tool === 'eraser';
+    if (
+      paintTool &&
+      this.mode.kind === 'idle' &&
+      !this.spaceHeld &&
+      this.pointerInsidePaper &&
+      this.pointerView &&
+      this.pointerDoc
+    ) {
+      const radius = Math.max(2.5, (Math.max(1, this.size) * this.zoom) / 2);
+      const cx = x + this.pointerDoc.x * this.zoom;
+      const cy = y + this.pointerDoc.y * this.zoom;
+      const isEraser = this.tool === 'eraser';
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, TAU);
+      const rgba = hexToRgba(this.color);
+      ctx.fillStyle = isEraser
+        ? 'rgba(255, 255, 255, 0.55)'
+        : `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, 0.22)`;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(29, 27, 24, 0.82)';
+      if (isEraser) ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Marching ants + PNG size + state emission
+  // ---------------------------------------------------------------------------
+
+  private startAnts() {
+    if (this.antsRaf !== null || this.reducedMotion || this.destroyed) return;
+    const tick = () => {
+      if (this.destroyed || !this.visualSelection()) {
+        this.antsRaf = null;
+        return;
+      }
+      this.antsPhase = (this.antsPhase + 0.3) % 10;
+      this.requestRender();
+      this.antsRaf = requestAnimationFrame(tick);
+    };
+    this.antsRaf = requestAnimationFrame(tick);
+  }
+
+  private stopAnts() {
+    if (this.antsRaf !== null) {
+      cancelAnimationFrame(this.antsRaf);
+      this.antsRaf = null;
+    }
+  }
+
+  private schedulePngSize() {
+    if (this.pngTimer) clearTimeout(this.pngTimer);
+    const token = ++this.pngToken;
+    this.pngTimer = setTimeout(() => {
+      this.pngTimer = null;
+      if (this.destroyed) return;
+      this.base.toBlob((blob) => {
+        if (this.destroyed || token !== this.pngToken) return;
+        this.pngBytes = blob ? blob.size : null;
+        this.emit();
+      }, 'image/png');
+    }, 70);
+  }
+
+  private emit() {
+    if (this.destroyed) return;
+    this.opts.onChange({
+      width: this.width,
+      height: this.height,
+      background: this.background,
+      docName: this.docName,
+      dirty: this.currentSnapshotId !== this.cleanSnapshotId,
+      canUndo: this.history.canUndo,
+      canRedo: this.history.canRedo,
+      zoom: this.zoom,
+      panX: this.panX,
+      panY: this.panY,
+      cursor: this.cursor,
+      hasSelection: this.hasSelection(),
+      pngBytes: this.pngBytes,
+    });
+  }
+}

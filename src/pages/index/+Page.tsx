@@ -1,120 +1,938 @@
+import { CanvasDialog } from '@/components/canvas-dialog';
+import { ColorPanel } from '@/components/color-panel';
+import { ConfirmDialog } from '@/components/confirm-dialog';
+import { Icon } from '@/components/icon';
+import { ShortcutsDialog } from '@/components/shortcuts-dialog';
+import { ToolPanel } from '@/components/tool-panel';
+import { ToolRail } from '@/components/tool-rail';
+import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
-  IconClipboard,
-  IconCopy,
-  IconFloppyDisk,
-  IconPaintBrush,
-  IconScissors,
-  IconSizes,
-} from '@/assets/icons/icons';
-import { Canvas } from '@/components/canvas';
-import { ToolSection } from '@/components/tool-section';
-import { useDrawingContext } from '@/stores/drawing.context';
-import { invoke } from '@tauri-apps/api/tauri';
-import { createSignal } from 'solid-js';
+  copyPngToClipboard,
+  imageFileFromClipboard,
+  isMacPlatform,
+  readImageFromClipboard,
+  savePngBlob,
+} from '@/lib/io';
+import {
+  formatBytes,
+  normalizeHex,
+  safeFileName,
+  type Anchor,
+  type Background,
+  type ShapeStyle,
+  type ToolId,
+} from '@/lib/paint';
+import { loadPrefs, savePrefs } from '@/lib/prefs';
+import { DEFAULT_COLOR, DEFAULT_FILL_TOLERANCE, DEFAULT_SIZES, TOOL_BY_ID } from '@/lib/tools';
+import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+
+type DialogKind = 'new' | 'resize' | 'shortcuts' | null;
+
+type ToastState = { id: number; message: string; tone: ToastTone };
+
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  action: () => void;
+};
+
+type ReplaceCopy = { title: string; message: string; confirmLabel: string };
+
+const INITIAL_STATE: EngineState = {
+  width: 800,
+  height: 600,
+  background: 'white',
+  docName: 'Untitled',
+  dirty: false,
+  canUndo: false,
+  canRedo: false,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  cursor: null,
+  hasSelection: false,
+  pngBytes: null,
+};
+
+const TOOL_KEYS: Record<string, ToolId> = {
+  v: 'select',
+  h: 'hand',
+  p: 'pencil',
+  b: 'brush',
+  e: 'eraser',
+  l: 'line',
+  r: 'rect',
+  o: 'ellipse',
+  g: 'fill',
+  i: 'eyedropper',
+};
+
+const REPLACE_COPY: Record<'open' | 'paste' | 'drop', ReplaceCopy> = {
+  open: {
+    title: 'Replace this canvas?',
+    message:
+      'Opening an image starts a fresh canvas and replaces your current artwork. Export it first if you want to keep it.',
+    confirmLabel: 'Choose image',
+  },
+  paste: {
+    title: 'Paste as a new canvas?',
+    message:
+      'Pasting an image starts a fresh canvas and replaces your current artwork. Export it first if you want to keep it.',
+    confirmLabel: 'Paste image',
+  },
+  drop: {
+    title: 'Open this image as a new canvas?',
+    message:
+      'Dropping an image starts a fresh canvas and replaces your current artwork. Export it first if you want to keep it.',
+    confirmLabel: 'Open image',
+  },
+};
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function hasDraggedFiles(event: DragEvent): boolean {
+  const types = event.dataTransfer?.types;
+  return types ? Array.from(types).includes('Files') : false;
+}
 
 export default function Page() {
-  const { canvasSize, setCanvasSize } = useDrawingContext();
+  let canvasRef!: HTMLCanvasElement;
+  let fileInputRef!: HTMLInputElement;
+  let engine: PaintEngine | undefined;
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let dragDepth = 0;
+  let toastId = 0;
 
-  const [greetMsg, setGreetMsg] = createSignal('');
-  const [name, setName] = createSignal('');
+  const [state, setState] = createSignal<EngineState>(INITIAL_STATE);
+  const [tool, setTool] = createSignal<ToolId>('brush');
+  const [sizes, setSizes] = createSignal<Record<ToolId, number>>({ ...DEFAULT_SIZES });
+  const [color, setColor] = createSignal(DEFAULT_COLOR);
+  const [recent, setRecent] = createSignal<string[]>([]);
+  const [shapeStyle, setShapeStyle] = createSignal<ShapeStyle>('outline');
+  const [fillTolerance, setFillTolerance] = createSignal(DEFAULT_FILL_TOLERANCE);
+  const [isMac, setIsMac] = createSignal(false);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/v1/guides/features/command
-    setGreetMsg(await invoke('greet', { name: name() }));
+  const [dialog, setDialog] = createSignal<DialogKind>(null);
+  const [confirmRequest, setConfirmRequest] = createSignal<ConfirmRequest | null>(null);
+  const [toast, setToast] = createSignal<ToastState | null>(null);
+  const [dropping, setDropping] = createSignal(false);
+
+  const modKey = () => (isMac() ? '⌘' : 'Ctrl');
+  const combo = (key: string) => (isMac() ? `⌘${key}` : `Ctrl+${key}`);
+  const currentSize = () => sizes()[tool()];
+  const dialogMode = () =>
+    dialog() === 'new' || dialog() === 'resize' ? (dialog() as 'new' | 'resize') : null;
+
+  function showToast(message: string, tone: ToastTone = 'info') {
+    if (toastTimer) clearTimeout(toastTimer);
+    toastId += 1;
+    setToast({ id: toastId, message, tone });
+    toastTimer = setTimeout(() => setToast(null), 3000);
   }
 
+  function applyColor(hex: string, options: { recent?: boolean } = {}) {
+    const normalized = normalizeHex(hex);
+    if (!normalized) return false;
+    setColor(normalized);
+    const addRecent = options.recent !== false;
+    const nextRecent = addRecent
+      ? [normalized, ...recent().filter((entry) => entry !== normalized)].slice(0, 6)
+      : recent();
+    if (addRecent) setRecent(nextRecent);
+    savePrefs({ color: normalized, recent: nextRecent });
+    return true;
+  }
+
+  function selectTool(next: ToolId) {
+    if (next === tool()) return;
+    engine?.setOptions({
+      tool: next,
+      color: color(),
+      size: sizes()[next] || 1,
+      shapeStyle: shapeStyle(),
+      fillTolerance: fillTolerance(),
+    });
+    setTool(next);
+  }
+
+  function updateToolSize(value: number) {
+    const meta = TOOL_BY_ID[tool()];
+    const min = meta.minSize ?? 1;
+    const max = meta.maxSize ?? 96;
+    const clamped = Math.min(max, Math.max(min, Math.round(value)));
+    setSizes((previous) => ({ ...previous, [tool()]: clamped }));
+  }
+
+  function undo() {
+    engine?.undo();
+  }
+
+  function redo() {
+    engine?.redo();
+  }
+
+  function zoomIn() {
+    engine?.zoomStep(1);
+  }
+
+  function zoomOut() {
+    engine?.zoomStep(-1);
+  }
+
+  function fitCanvas() {
+    engine?.fit();
+  }
+
+  function actualSize() {
+    engine?.actualSize();
+  }
+
+  function clearCanvas() {
+    if (!engine) return;
+    const cleared = engine.clearCanvas();
+    if (cleared) showToast(`Canvas cleared — ${combo('Z')} to undo.`, 'success');
+    else showToast('The canvas is already blank.', 'info');
+  }
+
+  function selectAll() {
+    if (!engine) return;
+    if (tool() !== 'select') selectTool('select');
+    engine.selectAll();
+  }
+
+  function applySelection() {
+    engine?.applySelection();
+  }
+
+  function cancelSelection() {
+    engine?.cancelSelection();
+  }
+
+  function clearSelectedPixels(announceWhenEmpty = true) {
+    if (!engine) return;
+    if (engine.deleteSelection()) {
+      showToast(`Selection cleared — ${combo('Z')} to undo.`, 'success');
+    } else if (announceWhenEmpty) {
+      showToast('Select an area first with the Select tool (V).', 'info');
+    }
+  }
+
+  function requestReplace(copy: ReplaceCopy, action: () => void) {
+    if (!state().dirty) {
+      action();
+      return;
+    }
+    setConfirmRequest({ ...copy, action });
+  }
+
+  async function importImage(blob: Blob, name: string) {
+    if (!engine) return;
+    try {
+      const result = await engine.loadImage(blob, name);
+      const scaled = result.scaled ? ' (scaled down to fit the canvas limits)' : '';
+      showToast(`Opened ${result.width} × ${result.height} px${scaled}.`, 'success');
+    } catch {
+      showToast("Couldn't open that image. Try PNG, JPG, WebP, GIF, or SVG.", 'error');
+    }
+  }
+
+  function openFilePicker() {
+    requestReplace(REPLACE_COPY.open, () => fileInputRef?.click());
+  }
+
+  function handleFileInput(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) void importImage(file, file.name);
+  }
+
+  function handleDrop(event: DragEvent) {
+    event.preventDefault();
+    dragDepth = 0;
+    setDropping(false);
+    if (dialog() || confirmRequest()) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    const file = files.find((candidate) => candidate.type.startsWith('image/'));
+    if (!file) {
+      if (files.length > 0) {
+        showToast("That file isn't an image. Try PNG, JPG, WebP, GIF, or SVG.", 'error');
+      }
+      return;
+    }
+    requestReplace(REPLACE_COPY.drop, () => void importImage(file, file.name));
+  }
+
+  function handleDragEnter(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    setDropping(true);
+  }
+
+  function handleDragOver(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleDragLeave(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDropping(false);
+  }
+
+  async function pasteFromClipboard() {
+    if (!engine) return;
+    try {
+      const blob = await readImageFromClipboard();
+      if (!blob) {
+        showToast('No image found on the clipboard.', 'info');
+        return;
+      }
+      requestReplace(REPLACE_COPY.paste, () => void importImage(blob, 'Pasted image'));
+    } catch {
+      showToast(`Clipboard access is blocked here. Press ${combo('V')} to paste an image.`, 'error');
+    }
+  }
+
+  function handlePasteEvent(event: ClipboardEvent) {
+    if (dialog() || confirmRequest() || isEditableTarget(event.target)) return;
+    const file = imageFileFromClipboard(event.clipboardData);
+    if (!file) return;
+    event.preventDefault();
+    requestReplace(REPLACE_COPY.paste, () => void importImage(file, 'Pasted image'));
+  }
+
+  async function copyImage() {
+    if (!engine) return;
+    try {
+      const result = await engine.copyBlob(true);
+      if (!result) {
+        showToast('Nothing to copy.', 'info');
+        return;
+      }
+      await copyPngToClipboard(result.blob);
+      showToast(
+        result.scope === 'selection'
+          ? `Copied selection (${result.width} × ${result.height} px) as PNG.`
+          : `Copied ${result.width} × ${result.height} px canvas as PNG.`,
+        'success'
+      );
+    } catch {
+      showToast('Clipboard is unavailable here. Use Export PNG to save the image instead.', 'error');
+    }
+  }
+
+  async function cutSelection() {
+    if (!engine) return;
+    if (!engine.hasSelection()) {
+      showToast('Select an area first with the Select tool (V).', 'info');
+      return;
+    }
+    try {
+      const result = await engine.copyBlob(true);
+      if (!result) return;
+      await copyPngToClipboard(result.blob);
+      engine.deleteSelection();
+      showToast(`Cut ${result.width} × ${result.height} px to the clipboard.`, 'success');
+    } catch {
+      showToast('Clipboard is unavailable here, so nothing was cut.', 'error');
+    }
+  }
+
+  async function exportPng() {
+    if (!engine) return;
+    try {
+      const blob = await engine.exportBlob();
+      const filename = `${safeFileName(state().docName)}.png`;
+      const result = await savePngBlob(blob, filename);
+      if (!result.saved) return;
+      showToast(
+        result.method === 'tauri' ? `Saved ${filename}.` : `Downloaded ${filename}.`,
+        'success'
+      );
+    } catch {
+      showToast('Export failed. Please try again.', 'error');
+    }
+  }
+
+  function applyNewCanvas(width: number, height: number, background: Background) {
+    try {
+      engine?.newDocument(width, height, background, 'Untitled');
+      setDialog(null);
+      showToast(`New ${width} × ${height} px canvas ready.`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not create that canvas.', 'error');
+    }
+  }
+
+  function applyResize(width: number, height: number, anchor: Anchor) {
+    try {
+      engine?.resizeCanvas(width, height, anchor);
+      setDialog(null);
+      showToast(`Canvas resized to ${width} × ${height} px — ${combo('Z')} to undo.`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not resize the canvas.', 'error');
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (dialog() || confirmRequest()) return;
+    if (isEditableTarget(event.target)) return;
+
+    const mod = isMac() ? event.metaKey : event.ctrlKey;
+    const key = event.key.toLowerCase();
+
+    if (mod) {
+      if (key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (key === 'y') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (key === 'c' && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        void copyImage();
+        return;
+      }
+      if (key === 'x' && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        void cutSelection();
+        return;
+      }
+      if (key === 'v') {
+        // Let the browser's native paste event deliver the image.
+        return;
+      }
+      if (key === 'a') {
+        event.preventDefault();
+        selectAll();
+        return;
+      }
+      if (key === 'd') {
+        event.preventDefault();
+        applySelection();
+        return;
+      }
+      if (key === 's') {
+        event.preventDefault();
+        void exportPng();
+        return;
+      }
+      if (key === 'o') {
+        event.preventDefault();
+        openFilePicker();
+        return;
+      }
+      if (key === 'n') {
+        event.preventDefault();
+        setDialog('new');
+        return;
+      }
+      if (key === '=' || key === '+') {
+        event.preventDefault();
+        zoomIn();
+        return;
+      }
+      if (key === '-') {
+        event.preventDefault();
+        zoomOut();
+        return;
+      }
+      if (key === '0') {
+        event.preventDefault();
+        fitCanvas();
+        return;
+      }
+      if (key === '1') {
+        event.preventDefault();
+        actualSize();
+        return;
+      }
+      return;
+    }
+
+    if (event.altKey) return;
+
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (!event.repeat) engine?.setSpaceHeld(true);
+      return;
+    }
+
+    if (key === 'enter') {
+      if (engine?.hasSelection()) {
+        event.preventDefault();
+        applySelection();
+      }
+      return;
+    }
+
+    if (key === 'escape') {
+      event.preventDefault();
+      cancelSelection();
+      return;
+    }
+
+    if (key === 'delete' || key === 'backspace') {
+      event.preventDefault();
+      clearSelectedPixels(true);
+      return;
+    }
+
+    if (key === '?' || (event.shiftKey && event.code === 'Slash')) {
+      event.preventDefault();
+      setDialog('shortcuts');
+      return;
+    }
+
+    if (!event.shiftKey) {
+      const nextTool = TOOL_KEYS[key];
+      if (nextTool) {
+        event.preventDefault();
+        selectTool(nextTool);
+      }
+    }
+  }
+
+  function handleKeyUp(event: KeyboardEvent) {
+    if (event.code === 'Space') {
+      engine?.setSpaceHeld(false);
+      if (!dialog() && !confirmRequest() && !isEditableTarget(event.target)) {
+        event.preventDefault();
+      }
+    }
+  }
+
+  function handleWindowBlur() {
+    engine?.setSpaceHeld(false);
+  }
+
+  createEffect(() => {
+    const options = {
+      tool: tool(),
+      color: color(),
+      size: currentSize(),
+      shapeStyle: shapeStyle(),
+      fillTolerance: fillTolerance(),
+    };
+    if (engine) engine.setOptions(options);
+  });
+
+  createEffect(() => {
+    if (typeof document === 'undefined') return;
+    const snapshot = state();
+    document.title = snapshot.dirty
+      ? `${snapshot.docName} • Paint for Mac`
+      : `${snapshot.docName} — Paint for Mac`;
+  });
+
+  onMount(() => {
+    // Vike's prerenderer may flush mount hooks without a DOM; only run setup in the browser.
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    setIsMac(isMacPlatform());
+    const prefs = loadPrefs();
+    if (prefs.color) setColor(prefs.color);
+    if (prefs.recent) setRecent(prefs.recent);
+
+    engine = new PaintEngine(canvasRef, {
+      tool: tool(),
+      color: color(),
+      size: currentSize() || 1,
+      shapeStyle: shapeStyle(),
+      fillTolerance: fillTolerance(),
+      initial: { width: 800, height: 600, background: 'white', name: 'Untitled' },
+      onChange: (next) => setState(next),
+      onToast: (message, tone) => showToast(message, tone),
+      onColorPick: (hex) => applyColor(hex),
+    });
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('paste', handlePasteEvent);
+    window.addEventListener('blur', handleWindowBlur);
+  });
+
+  onCleanup(() => {
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('keydown', handleKeyDown);
+    window.removeEventListener('keyup', handleKeyUp);
+    window.removeEventListener('paste', handlePasteEvent);
+    window.removeEventListener('blur', handleWindowBlur);
+    if (toastTimer) clearTimeout(toastTimer);
+    engine?.destroy();
+    engine = undefined;
+  });
+
   return (
-    <div class="flex h-screen min-w-[600px] flex-col">
-      <nav class="flex h-max flex-shrink-0 border-b">
-        <ToolSection title="Clipboard" containerClassName="p-4" className="flex gap-x-2">
-          <ToolSection.Tool
-            title="Copy"
-            icon={<IconClipboard />}
-            options={[
-              { label: 'Copy', onClick: () => console.log('copy') },
-              { label: 'Paste', onClick: () => console.log('paste') },
-            ]}
+    <div
+      class="app"
+      classList={{ 'is-dropping': dropping() }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <header class="topbar" aria-label="Document and actions">
+        <div class="brand" aria-label="Paint for Mac">
+          <span class="brand-mark" aria-hidden="true">
+            <Icon name="brush" size={17} strokeWidth={2} />
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">Paint</span>
+            <span class="brand-sub">for Mac</span>
+          </span>
+        </div>
+
+        <span class="topbar-divider" aria-hidden="true" />
+
+        <div class="topbar-group" role="group" aria-label="History">
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={`Undo (${combo('Z')})`}
+            disabled={!state().canUndo}
+            onClick={undo}
+          >
+            <Icon name="undo" size={19} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              Undo <kbd>{modKey()}</kbd>
+              <kbd>Z</kbd>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={`Redo (${combo('Shift+Z')})`}
+            disabled={!state().canRedo}
+            onClick={redo}
+          >
+            <Icon name="redo" size={19} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              Redo <kbd>{modKey()}</kbd>
+              <kbd>⇧</kbd>
+              <kbd>Z</kbd>
+            </span>
+          </button>
+        </div>
+
+        <div class="doc-title" title={state().docName}>
+          <span class="doc-name">{state().docName}</span>
+          <span
+            class="dirty-dot"
+            classList={{ on: state().dirty }}
+            aria-hidden="true"
+            title={state().dirty ? 'Unsaved changes' : 'No unsaved changes'}
           />
-          <div class="flex flex-col gap-y-2">
-            <ToolSection.Tool icon={<IconScissors width={18} height={18} />} />
-            <ToolSection.Tool icon={<IconCopy width={18} height={18} />} />
-          </div>
-        </ToolSection>
+          <span class="sr-only">{state().dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
+        </div>
 
-        <div class="h-full w-[1px] bg-neutral-100"></div>
+        <span class="topbar-spacer" />
 
-        <ToolSection title="Image" containerClassName="p-4" className="flex gap-x-2">
-          <ToolSection.Tool
-            title="Copy"
-            icon={<IconClipboard />}
-            options={[
-              { label: 'Copy', onClick: () => console.log('copy') },
-              { label: 'Paste', onClick: () => console.log('paste') },
-            ]}
+        <div class="zoom-group" role="group" aria-label="Zoom">
+          <button
+            type="button"
+            class="icon-btn icon-btn-compact"
+            aria-label="Zoom out"
+            title={`Zoom out (${combo('−')})`}
+            disabled={state().zoom <= 0.0501}
+            onClick={zoomOut}
+          >
+            <Icon name="zoom-out" size={17} />
+          </button>
+          <button
+            type="button"
+            class="zoom-value"
+            aria-label={`Zoom to 100% (currently ${Math.round(state().zoom * 100)}%)`}
+            title={`Zoom to 100% (${combo('1')})`}
+            onClick={actualSize}
+          >
+            {Math.round(state().zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            class="icon-btn icon-btn-compact"
+            aria-label="Zoom in"
+            title={`Zoom in (${combo('+')})`}
+            disabled={state().zoom >= 31.99}
+            onClick={zoomIn}
+          >
+            <Icon name="zoom-in" size={17} />
+          </button>
+          <button
+            type="button"
+            class="icon-btn icon-btn-compact"
+            aria-label="Fit canvas to window"
+            title={`Fit canvas to window (${combo('0')})`}
+            onClick={fitCanvas}
+          >
+            <Icon name="fit" size={16} />
+          </button>
+        </div>
+
+        <span class="topbar-divider" aria-hidden="true" />
+
+        <div class="topbar-group file-group" role="group" aria-label="File and clipboard">
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={`New canvas (${combo('N')})`}
+            onClick={() => setDialog('new')}
+          >
+            <Icon name="new" size={18} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              New canvas <kbd>{modKey()}</kbd>
+              <kbd>N</kbd>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-quiet"
+            aria-label={`Open image (${combo('O')})`}
+            title={`Open image (${combo('O')})`}
+            onClick={openFilePicker}
+          >
+            <Icon name="folder" size={18} />
+            <span>Open</span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={
+              state().hasSelection ? `Copy selection (${combo('C')})` : `Copy image (${combo('C')})`
+            }
+            onClick={() => void copyImage()}
+          >
+            <Icon name="copy" size={18} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              {state().hasSelection ? 'Copy selection' : 'Copy image'} <kbd>{modKey()}</kbd>
+              <kbd>C</kbd>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={`Paste image (${combo('V')})`}
+            onClick={() => void pasteFromClipboard()}
+          >
+            <Icon name="clipboard" size={18} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              Paste image <kbd>{modKey()}</kbd>
+              <kbd>V</kbd>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Clear canvas"
+            onClick={clearCanvas}
+          >
+            <Icon name="trash" size={18} />
+            <span class="tooltip tooltip-bottom" aria-hidden="true">
+              Clear canvas
+            </span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            aria-label={`Export PNG (${combo('S')})`}
+            title={`Export PNG (${combo('S')})`}
+            onClick={() => void exportPng()}
+          >
+            <Icon name="download" size={17} />
+            <span>Export PNG</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="body">
+        <ToolRail tool={tool()} onSelect={selectTool} />
+
+        <main class="workspace" aria-label="Canvas workspace">
+          <canvas
+            ref={canvasRef}
+            class="paint-canvas"
+            role="img"
+            tabindex="0"
+            aria-label={`Drawing canvas, ${state().width} by ${state().height} pixels. Use the toolbar and keyboard shortcuts to paint; hold Space and drag to pan.`}
           />
-          <div class="flex">
-            <div class="flex flex-col">
-              <ToolSection.Tool icon={<IconScissors width={18} height={18} />} />
-              <ToolSection.Tool icon={<IconCopy width={18} height={18} />} />
+
+          <Show when={!state().dirty && !state().hasSelection}>
+            <div class="canvas-hint" aria-hidden="true">
+              <Icon name="sparkle" size={14} />
+              <span>
+                Pick a tool and start painting — hold <kbd>Space</kbd> to pan, scroll to zoom
+              </span>
             </div>
-            <div class="flex flex-col">
-              <ToolSection.Tool
-                icon={<IconCopy width={18} height={18} />}
-                options={[]}
-                orientation="horizontal"
-              />
-              <ToolSection.Tool
-                icon={<IconScissors width={18} height={18} />}
-                options={[]}
-                orientation="horizontal"
-              />
+          </Show>
+
+          <Show when={dropping()}>
+            <div class="drop-overlay" aria-hidden="true">
+              <div class="drop-card">
+                <span class="drop-icon">
+                  <Icon name="image" size={26} />
+                </span>
+                <strong>Drop to open as a new canvas</strong>
+                <span>PNG, JPG, WebP, GIF or SVG</span>
+              </div>
             </div>
+          </Show>
+
+          <Show when={toast()} keyed>
+            {(item) => (
+              <div
+                class="toast"
+                classList={{ error: item.tone === 'error', success: item.tone === 'success' }}
+                role="status"
+                aria-live="polite"
+              >
+                <Icon
+                  name={item.tone === 'error' ? 'alert' : item.tone === 'success' ? 'check' : 'info'}
+                  size={16}
+                />
+                <span>{item.message}</span>
+              </div>
+            )}
+          </Show>
+        </main>
+
+        <aside class="inspector" aria-label="Color and tool options">
+          <ColorPanel color={color()} recent={recent()} onPick={(hex) => applyColor(hex)} />
+
+          <div class="panel-rule" aria-hidden="true" />
+
+          <ToolPanel
+            tool={tool()}
+            color={color()}
+            size={currentSize()}
+            onSize={updateToolSize}
+            shapeStyle={shapeStyle()}
+            onShapeStyle={setShapeStyle}
+            fillTolerance={fillTolerance()}
+            onFillTolerance={setFillTolerance}
+            hasSelection={state().hasSelection}
+            onSelectAll={selectAll}
+            onClearSelection={() => clearSelectedPixels(false)}
+          />
+
+          <div class="panel-rule" aria-hidden="true" />
+
+          <div class="panel-tip">
+            <Icon name="sparkle" size={16} />
+            <p>
+              <strong>Keep flowing.</strong> Hold <kbd>Space</kbd> and drag to pan, or press{' '}
+              <kbd>{modKey()}</kbd>
+              <kbd>0</kbd> to fit the canvas.
+            </p>
           </div>
-        </ToolSection>
-
-        <div class="h-full w-[1px] bg-neutral-100"></div>
-
-        <ToolSection title="Brushes" containerClassName="p-4" className="flex gap-x-2">
-          <ToolSection.Tool icon={<IconPaintBrush />} options={[]} />
-        </ToolSection>
-
-        <div class="h-full w-[1px] bg-neutral-100"></div>
-
-        <ToolSection title="Size" containerClassName="p-4" className="flex gap-x-2">
-          <ToolSection.Tool icon={<IconSizes />} options={[]} />
-        </ToolSection>
-
-        <div class="h-full w-[1px] bg-neutral-100"></div>
-
-        <ToolSection title="Colors" containerClassName="p-4" className="flex gap-x-2">
-          <ToolSection.Tool icon={<IconClipboard />} options={[]} />
-        </ToolSection>
-      </nav>
-
-      <div class="flex-1 overflow-hidden bg-gray-100">
-        <Canvas class="border bg-white" />
+        </aside>
       </div>
 
-      <footer class="flex gap-x-1 p-0.5 text-xs">
-        <div class="flex items-center px-2">
-          <input
-            class="w-8 bg-transparent outline-none"
-            value={canvasSize.width}
-            onInput={(e) => setCanvasSize({ width: parseInt(e.target.value) })}
-          />
-          x
-          <input
-            class="w-8 bg-transparent text-end outline-none"
-            value={canvasSize.height}
-            onInput={(e) => setCanvasSize({ height: parseInt(e.target.value) })}
-          />
+      <footer class="statusbar">
+        <div class="status-side">
+          <span class="status-dim">
+            <span class="status-dim-dot" aria-hidden="true" />
+            {state().width} × {state().height} px
+          </span>
+          <button
+            type="button"
+            class="status-btn"
+            aria-label="Resize canvas"
+            onClick={() => setDialog('resize')}
+          >
+            <Icon name="resize" size={13} />
+            <span>Resize</span>
+          </button>
+          <span class="status-sep" aria-hidden="true" />
+          <span class="status-coords" classList={{ empty: !state().cursor }}>
+            <Show when={state().cursor} keyed fallback={<span>X — &nbsp;Y —</span>}>
+              {(cursor) => (
+                <span>
+                  X {cursor.x} &nbsp;Y {cursor.y}
+                </span>
+              )}
+            </Show>
+          </span>
         </div>
-        <div class="h-full w-[1px] bg-neutral-200" />
-        <div class="flex h-full items-center gap-x-1 px-1">
-          <IconFloppyDisk class="" width={14} height={14} />
-          <span>Size: 1.3MB</span>
+
+        <div class="status-side status-right">
+          <span class="status-chip">
+            {state().background === 'transparent' ? 'Transparent' : 'White'} background
+          </span>
+          <span class="status-sep" aria-hidden="true" />
+          <span class="status-png" title="Exact size of the flattened PNG export">
+            <span class="png-badge">PNG</span>
+            {formatBytes(state().pngBytes)}
+          </span>
+          <span class="status-sep" aria-hidden="true" />
+          <button
+            type="button"
+            class="status-btn"
+            aria-label="Show keyboard shortcuts"
+            onClick={() => setDialog('shortcuts')}
+          >
+            <Icon name="keyboard" size={14} />
+            <span>Shortcuts</span>
+            <kbd>?</kbd>
+          </button>
         </div>
       </footer>
+
+      <Show when={dialogMode()} keyed>
+        {(mode) => (
+          <CanvasDialog
+            mode={mode}
+            initialWidth={state().width}
+            initialHeight={state().height}
+            initialBackground={state().background}
+            dirty={state().dirty}
+            onClose={() => setDialog(null)}
+            onNew={applyNewCanvas}
+            onResize={applyResize}
+          />
+        )}
+      </Show>
+
+      <Show when={dialog() === 'shortcuts'}>
+        <ShortcutsDialog onClose={() => setDialog(null)} />
+      </Show>
+
+      <Show when={confirmRequest()} keyed>
+        {(request) => (
+          <ConfirmDialog
+            title={request.title}
+            message={request.message}
+            confirmLabel={request.confirmLabel}
+            onCancel={() => setConfirmRequest(null)}
+            onConfirm={() => {
+              const action = request.action;
+              setConfirmRequest(null);
+              action();
+            }}
+          />
+        )}
+      </Show>
+
+      <input
+        ref={fileInputRef}
+        class="hidden-file-input"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        tabindex="-1"
+        aria-hidden="true"
+        onChange={handleFileInput}
+      />
     </div>
   );
 }
