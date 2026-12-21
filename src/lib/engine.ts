@@ -150,6 +150,18 @@ function pointInRect(point: Point, rect: Rect): boolean {
   );
 }
 
+function samePixels(a: ImageData, b: ImageData): boolean {
+  if (a.width !== b.width || a.height !== b.height || a.data.length !== b.data.length) {
+    return false;
+  }
+  const a32 = new Uint32Array(a.data.buffer, a.data.byteOffset, a.data.length >>> 2);
+  const b32 = new Uint32Array(b.data.buffer, b.data.byteOffset, b.data.length >>> 2);
+  for (let i = 0; i < a32.length; i++) {
+    if (a32[i] !== b32[i]) return false;
+  }
+  return true;
+}
+
 function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -753,11 +765,22 @@ export class PaintEngine {
     };
   }
 
-  private pushHistory() {
+  private pushHistory(): boolean {
     const snapshot = this.takeSnapshot();
+    const previous = this.history.current();
+    if (
+      previous.width === snapshot.width &&
+      previous.height === snapshot.height &&
+      previous.background === snapshot.background &&
+      samePixels(previous.image, snapshot.image)
+    ) {
+      // Nothing actually changed (e.g. erasing blank paper or clearing an empty selection).
+      return false;
+    }
     this.history.push(snapshot);
     this.currentSnapshotId = snapshot.id;
     this.schedulePngSize();
+    return true;
   }
 
   private applySnapshot(snapshot: Snapshot) {

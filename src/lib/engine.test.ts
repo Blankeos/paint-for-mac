@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PaintEngine, type EngineState, type ToastTone } from './engine';
-import type { Background, ShapeStyle, ToolId } from './paint';
+import type { Anchor, Background, ShapeStyle, ToolId } from './paint';
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -543,6 +543,7 @@ describe('freehand strokes', () => {
     expect(curve.op).toBe('quadraticCurveTo');
     expect(curve.args[2]).toBeCloseTo(10, 5);
     expect(curve.args[3]).toBeCloseTo(4, 5);
+    expect(h.state().dirty).toBe(false); // fake context does not rasterize strokes
     h.engine.destroy();
   });
 
@@ -623,6 +624,135 @@ describe('cancelled pointer interactions', () => {
     expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
     expect(h.state().dirty).toBe(false);
     expect(h.state().canUndo).toBe(false);
+    h.engine.destroy();
+  });
+});
+
+describe('history and document state', () => {
+  test('no-op actions do not create history entries or dirty the document', () => {
+    const eraser = setup({ tool: 'eraser', background: 'white' });
+    pointer(eraser.canvas, 'pointerdown', eraser.clientOf(5, 5));
+    pointer(eraser.canvas, 'pointerup', eraser.clientOf(5, 5));
+    expect(eraser.state().canUndo).toBe(false);
+    expect(eraser.state().dirty).toBe(false);
+    eraser.engine.destroy();
+
+    const deleteBlank = setup({ tool: 'select' });
+    drag(deleteBlank, { x: 2, y: 2 }, { x: 6, y: 6 });
+    expect(deleteBlank.state().hasSelection).toBe(true);
+    expect(deleteBlank.engine.deleteSelection()).toBe(true);
+    expect(deleteBlank.state().hasSelection).toBe(false);
+    expect(deleteBlank.state().canUndo).toBe(false);
+    expect(deleteBlank.state().dirty).toBe(false);
+    expect(isWhite(pixelAt(deleteBlank.base(), 4, 4))).toBe(true);
+    deleteBlank.engine.destroy();
+
+    const moveBlank = setup({ tool: 'select' });
+    drag(moveBlank, { x: 2, y: 2 }, { x: 6, y: 6 });
+    drag(moveBlank, { x: 3, y: 3 }, { x: 9, y: 3 });
+    expect(moveBlank.state().hasSelection).toBe(true);
+    moveBlank.engine.applySelection();
+    expect(moveBlank.state().hasSelection).toBe(false);
+    expect(moveBlank.state().canUndo).toBe(false);
+    expect(moveBlank.state().dirty).toBe(false);
+    moveBlank.engine.destroy();
+  });
+
+  test('real edits still push history and dirty state round-trips through undo and redo', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    expect(h.state().dirty).toBe(false);
+    expect(h.state().canUndo).toBe(false);
+
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 6 });
+    expect(isRed(pixelAt(h.base(), 4, 4))).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    expect(h.state().canUndo).toBe(true);
+    expect(h.state().canRedo).toBe(false);
+
+    h.engine.undo();
+    expect(isWhite(pixelAt(h.base(), 4, 4))).toBe(true);
+    expect(h.state().dirty).toBe(false);
+    expect(h.state().canUndo).toBe(false);
+    expect(h.state().canRedo).toBe(true);
+
+    h.engine.redo();
+    expect(isRed(pixelAt(h.base(), 4, 4))).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    expect(h.state().canUndo).toBe(true);
+    expect(h.state().canRedo).toBe(false);
+    h.engine.destroy();
+  });
+
+  test('resize keeps anchor placement and undo/redo restores dimensions and pixels', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 1, y: 1 }, { x: 3, y: 3 });
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+
+    const anchor: Anchor = 'br';
+    h.engine.resizeCanvas(24, 18, anchor);
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(18);
+    expect(isRed(pixelAt(h.base(), 10, 4))).toBe(true); // shifted by +8, +2
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+
+    h.engine.undo();
+    expect(h.state().width).toBe(16);
+    expect(h.state().height).toBe(16);
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+
+    h.engine.redo();
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(18);
+    expect(isRed(pixelAt(h.base(), 10, 4))).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('resize on a transparent background keeps new area transparent', () => {
+    const h = setup({
+      tool: 'rect',
+      shapeStyle: 'filled',
+      color: '#ff0000',
+      background: 'transparent',
+    });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    h.engine.resizeCanvas(24, 24, 'tl');
+    expect(pixelAt(h.base(), 2, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(h.base(), 20, 20)).toEqual([0, 0, 0, 0]);
+    h.engine.undo();
+    expect(h.state().width).toBe(16);
+    expect(h.state().height).toBe(16);
+    expect(h.state().background).toBe('transparent');
+    expect(pixelAt(h.base(), 2, 2)).toEqual([255, 0, 0, 255]);
+    h.engine.destroy();
+  });
+
+  test('moving a selection commits pixels, and cancelling restores them', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    setTool(h, 'select');
+
+    drag(h, { x: 1, y: 1 }, { x: 5, y: 5 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    pointer(h.canvas, 'pointermove', h.clientOf(7, 2));
+    pointer(h.canvas, 'pointerup', h.clientOf(7, 2));
+    h.engine.applySelection();
+    expect(isRed(pixelAt(h.base(), 7, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(false);
+    expect(h.state().hasSelection).toBe(false);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 7, 2))).toBe(true);
+
+    drag(h, { x: 1, y: 1 }, { x: 5, y: 5 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    pointer(h.canvas, 'pointermove', h.clientOf(8, 2));
+    pointer(h.canvas, 'pointerup', h.clientOf(8, 2));
+    h.engine.cancelSelection();
+    expect(h.state().hasSelection).toBe(false);
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 8, 2))).toBe(true);
     h.engine.destroy();
   });
 });
