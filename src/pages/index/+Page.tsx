@@ -20,17 +20,22 @@ import {
   setNativeWindowTitle,
 } from '@/lib/io';
 import {
+  DEFAULT_TEXT_OPTIONS,
   formatBytes,
   normalizeHex,
+  normalizeTextOptions,
   safeFileName,
+  textFontStack,
+  textOverlayPlacement,
   type Anchor,
   type Background,
   type ShapeStyle,
+  type TextOptions,
   type ToolId,
 } from '@/lib/paint';
 import { loadPrefs, savePrefs } from '@/lib/prefs';
 import { DEFAULT_COLOR, DEFAULT_FILL_TOLERANCE, DEFAULT_SIZES, TOOL_BY_ID } from '@/lib/tools';
-import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 
 type DialogKind = 'new' | 'resize' | 'shortcuts' | null;
 
@@ -44,6 +49,8 @@ type ConfirmRequest = {
 };
 
 type ReplaceCopy = { title: string; message: string; confirmLabel: string };
+
+type TextSession = { id: number; x: number; y: number };
 
 const INITIAL_STATE: EngineState = {
   width: 800,
@@ -72,6 +79,7 @@ const TOOL_KEYS: Record<string, ToolId> = {
   o: 'ellipse',
   g: 'fill',
   i: 'eyedropper',
+  t: 'text',
 };
 
 const REPLACE_COPY: Record<'open' | 'paste' | 'drop', ReplaceCopy> = {
@@ -97,6 +105,7 @@ const REPLACE_COPY: Record<'open' | 'paste' | 'drop', ReplaceCopy> = {
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target.closest('[data-text-editor]')) return true;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
@@ -125,6 +134,10 @@ function hasDraggedFiles(event: DragEvent): boolean {
 export default function Page() {
   let canvasRef!: HTMLCanvasElement;
   let fileInputRef!: HTMLInputElement;
+  let textAreaRef: HTMLTextAreaElement | undefined;
+  let textMirrorRef: HTMLSpanElement | undefined;
+  let textSessionId = 0;
+  let finishingText = false;
   let engine: PaintEngine | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let dragDepth = 0;
@@ -139,6 +152,15 @@ export default function Page() {
   const [recent, setRecent] = createSignal<string[]>([]);
   const [shapeStyle, setShapeStyle] = createSignal<ShapeStyle>('outline');
   const [fillTolerance, setFillTolerance] = createSignal(DEFAULT_FILL_TOLERANCE);
+  const [textStyle, setTextStyle] = createSignal<TextOptions>({ ...DEFAULT_TEXT_OPTIONS });
+  // The Text tool's size lives in the shared per-tool sizes map, alongside font weight and slant.
+  const textOptions = createMemo<TextOptions>(() => {
+    const base = textStyle();
+    const size = sizes().text;
+    return base.size === size ? base : { ...base, size };
+  });
+  const [textSession, setTextSession] = createSignal<TextSession | null>(null);
+  const [textValue, setTextValue] = createSignal('');
   const [isMac, setIsMac] = createSignal(false);
 
   const [dialog, setDialog] = createSignal<DialogKind>(null);
@@ -190,6 +212,88 @@ export default function Page() {
     const max = meta.maxSize ?? 96;
     const clamped = Math.min(max, Math.max(min, Math.round(value)));
     setSizes((previous) => ({ ...previous, [tool()]: clamped }));
+  }
+
+  function updateTextOptions(patch: Partial<TextOptions>) {
+    setTextStyle((previous) =>
+      normalizeTextOptions({ ...previous, ...patch, size: sizes().text })
+    );
+  }
+
+  function fitTextEditor() {
+    const editor = textAreaRef;
+    const mirror = textMirrorRef;
+    if (!editor || !mirror) return;
+    const rect = mirror.getBoundingClientRect();
+    const computed = getComputedStyle(editor);
+    const fontSize = parseFloat(computed.fontSize) || 16;
+    const lineHeight = parseFloat(computed.lineHeight) || fontSize * 1.25;
+    const width = Math.max(rect.width, fontSize * 0.5 + 2) + 1;
+    const height = Math.max(rect.height, lineHeight);
+    editor.style.width = `${Math.ceil(width)}px`;
+    editor.style.height = `${Math.ceil(height)}px`;
+  }
+
+  function focusTextEditor(id: number) {
+    queueMicrotask(() => {
+      if (disposed || textSession()?.id !== id) return;
+      const editor = textAreaRef;
+      if (!editor) return;
+      editor.focus({ preventScroll: true });
+      fitTextEditor();
+    });
+  }
+
+  function beginText(point: { x: number; y: number }) {
+    const id = ++textSessionId;
+    setTextValue('');
+    setTextSession({ id, x: point.x, y: point.y });
+    focusTextEditor(id);
+  }
+
+  function clearTextSession() {
+    if (!textSession()) return;
+    setTextSession(null);
+    setTextValue('');
+  }
+
+  function finishText(mode: 'commit' | 'cancel', restoreFocus = false) {
+    if (!textSession() || finishingText) return;
+    finishingText = true;
+    const value = textAreaRef?.value ?? textValue();
+    clearTextSession();
+    if (mode === 'commit' && value.trim().length > 0) {
+      engine?.commitText(value);
+    } else {
+      engine?.cancelText();
+    }
+    if (restoreFocus) canvasRef?.focus({ preventScroll: true });
+    finishingText = false;
+  }
+
+  function handleTextInput(event: InputEvent & { currentTarget: HTMLTextAreaElement }) {
+    const value = event.currentTarget.value;
+    setTextValue(value);
+    engine?.previewText(value);
+  }
+
+  function handleTextKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      finishText('cancel', true);
+      return;
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      finishText('commit', true);
+      return;
+    }
+    // Typing belongs to the field: never let Space/Enter reach canvas shortcuts.
+    if (event.key === 'Enter' || event.key === ' ' || event.code === 'Space') {
+      event.stopPropagation();
+    }
   }
 
   function undo() {
@@ -622,8 +726,22 @@ export default function Page() {
       size: currentSize(),
       shapeStyle: shapeStyle(),
       fillTolerance: fillTolerance(),
+      text: textOptions(),
     };
     if (engine) engine.setOptions(options);
+  });
+
+  createEffect(() => {
+    // Keep the inline editor box fitted as text, style, zoom, or pan changes.
+    textValue();
+    textOptions();
+    const session = textSession();
+    if (!session) return;
+    state().zoom;
+    state().panX;
+    state().panY;
+    fitTextEditor();
+    queueMicrotask(fitTextEditor);
   });
 
   createEffect(() => {
@@ -648,10 +766,13 @@ export default function Page() {
       size: currentSize() || 1,
       shapeStyle: shapeStyle(),
       fillTolerance: fillTolerance(),
+      text: textOptions(),
       initial: { width: 800, height: 600, background: 'white', name: 'Untitled' },
       onChange: (next) => setState(next),
       onToast: (message, tone) => showToast(message, tone),
       onColorPick: (hex) => applyColor(hex),
+      onTextStart: (point) => beginText(point),
+      onTextEnd: () => clearTextSession(),
     });
 
     window.addEventListener('keydown', handleKeyDown);
@@ -879,6 +1000,49 @@ export default function Page() {
             aria-label={`Drawing canvas, ${state().width} by ${state().height} pixels. Use the toolbar and keyboard shortcuts to paint; hold Space and drag to pan.`}
           />
 
+          <Show when={textSession()} keyed>
+            {(session) => {
+              const placement = () =>
+                textOverlayPlacement(
+                  { x: session.x, y: session.y },
+                  { zoom: state().zoom, panX: state().panX, panY: state().panY },
+                  textOptions().size
+                );
+              return (
+                <div
+                  class="text-editor-layer"
+                  data-text-editor="true"
+                  style={{
+                    left: `${placement().left}px`,
+                    top: `${placement().top}px`,
+                    'font-size': `${placement().fontSize}px`,
+                    'line-height': `${placement().lineHeight}px`,
+                    'font-family': textFontStack(textOptions().font),
+                    'font-weight': textOptions().bold ? '700' : '400',
+                    'font-style': textOptions().italic ? 'italic' : 'normal',
+                  }}
+                >
+                  <textarea
+                    ref={textAreaRef}
+                    class="text-editor"
+                    aria-label="Canvas text"
+                    rows="1"
+                    wrap="off"
+                    spellcheck={false}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    onInput={handleTextInput}
+                    onKeyDown={handleTextKeyDown}
+                    onBlur={() => finishText('commit', false)}
+                  />
+                  <span ref={textMirrorRef} class="text-editor-mirror" aria-hidden="true">
+                    {`${textValue()}\u200b`}
+                  </span>
+                </div>
+              );
+            }}
+          </Show>
+
           <Show when={!state().dirty && !state().hasSelection}>
             <div class="canvas-hint" aria-hidden="true">
               <Icon name="sparkle" size={14} />
@@ -932,6 +1096,9 @@ export default function Page() {
             onShapeStyle={setShapeStyle}
             fillTolerance={fillTolerance()}
             onFillTolerance={setFillTolerance}
+            textOptions={textOptions()}
+            onTextOptions={updateTextOptions}
+            modKey={modKey()}
             hasSelection={state().hasSelection}
             onSelectAll={selectAll}
             onClearSelection={() => clearSelectedPixels(false)}

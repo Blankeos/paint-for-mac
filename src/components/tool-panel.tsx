@@ -1,8 +1,16 @@
 import { Icon } from '@/components/icon';
 import { containActivationKey } from '@/components/keyboard';
-import { clamp, type ShapeStyle, type ToolId } from '@/lib/paint';
+import {
+  TEXT_FONTS,
+  clamp,
+  textFontLabel,
+  textFontStack,
+  type ShapeStyle,
+  type TextOptions,
+  type ToolId,
+} from '@/lib/paint';
 import { TOOL_BY_ID, toolSupportsSize } from '@/lib/tools';
-import { Match, Show, Switch } from 'solid-js';
+import { For, Match, Show, Switch } from 'solid-js';
 
 type ToolPanelProps = {
   tool: ToolId;
@@ -13,6 +21,9 @@ type ToolPanelProps = {
   onShapeStyle: (style: ShapeStyle) => void;
   fillTolerance: number;
   onFillTolerance: (tolerance: number) => void;
+  textOptions: TextOptions;
+  onTextOptions: (patch: Partial<TextOptions>) => void;
+  modKey: string;
   hasSelection: boolean;
   onSelectAll: () => void;
   onClearSelection: () => void;
@@ -39,6 +50,12 @@ export function ToolPanel(props: ToolPanelProps) {
       case 'rect':
       case 'ellipse':
         return props.shapeStyle === 'filled' ? 'Filled shape' : `${props.size} px outline`;
+      case 'text': {
+        const parts = [textFontLabel(props.textOptions.font)];
+        if (props.textOptions.bold) parts.push('Bold');
+        if (props.textOptions.italic) parts.push('Italic');
+        return parts.join(' · ');
+      }
       default:
         return '';
     }
@@ -104,6 +121,19 @@ export function ToolPanel(props: ToolPanelProps) {
                   }
                 />
               </Match>
+              <Match when={props.tool === 'text'}>
+                <span
+                  class="preview-text"
+                  style={{
+                    'font-family': textFontStack(props.textOptions.font),
+                    'font-weight': props.textOptions.bold ? 700 : 500,
+                    'font-style': props.textOptions.italic ? 'italic' : 'normal',
+                    color: props.color,
+                  }}
+                >
+                  Aa
+                </span>
+              </Match>
               <Match when={true}>
                 <span
                   class="preview-dot"
@@ -119,6 +149,60 @@ export function ToolPanel(props: ToolPanelProps) {
             </Switch>
           </div>
           <span class="size-caption">{caption()}</span>
+        </div>
+      </Show>
+
+      <Show when={props.tool === 'text'}>
+        <div class="text-options">
+          <span class="field-label block-label">Font</span>
+          <div class="segmented" role="group" aria-label="Font family">
+            <For each={TEXT_FONTS}>
+              {(font) => (
+                <button
+                  type="button"
+                  class="segment font-choice"
+                  classList={{ active: props.textOptions.font === font.id }}
+                  aria-pressed={props.textOptions.font === font.id}
+                  style={{ 'font-family': font.stack }}
+                  onClick={() => props.onTextOptions({ font: font.id })}
+                >
+                  {font.label}
+                </button>
+              )}
+            </For>
+          </div>
+          <span class="field-label block-label">Style</span>
+          <div class="segmented" role="group" aria-label="Text style">
+            <button
+              type="button"
+              class="segment"
+              classList={{ active: props.textOptions.bold }}
+              aria-pressed={props.textOptions.bold}
+              onClick={() => props.onTextOptions({ bold: !props.textOptions.bold })}
+            >
+              <span class="seg-mark seg-bold" aria-hidden="true">
+                B
+              </span>
+              Bold
+            </button>
+            <button
+              type="button"
+              class="segment"
+              classList={{ active: props.textOptions.italic }}
+              aria-pressed={props.textOptions.italic}
+              onClick={() => props.onTextOptions({ italic: !props.textOptions.italic })}
+            >
+              <span class="seg-mark seg-italic" aria-hidden="true">
+                I
+              </span>
+              Italic
+            </button>
+          </div>
+          <p class="option-hint">
+            Click the canvas to start typing. <kbd>Enter</kbd> adds a line,{' '}
+            <kbd>{props.modKey}</kbd>
+            <kbd>Enter</kbd> commits, and <kbd>Esc</kbd> cancels.
+          </p>
         </div>
       </Show>
 
