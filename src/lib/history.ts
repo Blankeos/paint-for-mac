@@ -1,5 +1,7 @@
+export const DEFAULT_MAX_HISTORY_ENTRIES = 200;
+
 /**
- * Undo/redo stack with a byte budget.
+ * Undo/redo stack with a byte budget and an entry cap.
  *
  * Entries are snapshots (for PaintEngine these are ImageData-sized records).
  * When the budget is exceeded the oldest entries are dropped, always keeping at least two
@@ -9,11 +11,15 @@ export class SnapshotHistory<T> {
   private entries: T[] = [];
   private cursor = 0;
   private bytes = 0;
+  private readonly maxEntries: number;
 
   constructor(
     private readonly maxBytes: number,
-    private readonly sizeOf: (snapshot: T) => number
-  ) {}
+    private readonly sizeOf: (snapshot: T) => number,
+    maxEntries: number = DEFAULT_MAX_HISTORY_ENTRIES
+  ) {
+    this.maxEntries = Number.isFinite(maxEntries) ? Math.max(2, Math.floor(maxEntries)) : 2;
+  }
 
   reset(snapshot: T) {
     this.entries = [snapshot];
@@ -74,7 +80,10 @@ export class SnapshotHistory<T> {
   }
 
   private prune() {
-    while (this.bytes > this.maxBytes && this.entries.length > 2) {
+    while (
+      (this.bytes > this.maxBytes || this.entries.length > this.maxEntries) &&
+      this.entries.length > 2
+    ) {
       const dropped = this.entries.shift();
       if (dropped === undefined) break;
       this.bytes -= this.sizeOf(dropped);

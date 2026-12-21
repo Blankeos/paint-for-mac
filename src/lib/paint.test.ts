@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { SnapshotHistory } from './history';
+import { DEFAULT_MAX_HISTORY_ENTRIES, SnapshotHistory } from './history';
 import {
   CANVAS_LIMITS,
   constrainEnd,
@@ -465,5 +465,63 @@ describe('SnapshotHistory', () => {
     expect(history.canUndo).toBe(false);
     history.push(7);
     expect(history.byteSize).toBe(12);
+  });
+
+  test('caps the number of retained entries independently of the byte budget', () => {
+    const history = new SnapshotHistory<number>(1000, sizeOf, 3);
+    history.reset(1);
+    history.push(2);
+    history.push(3);
+    history.push(4);
+    expect(history.length).toBe(3);
+    expect(history.byteSize).toBe(9);
+    expect(history.current()).toBe(4);
+    expect(history.undo()).toBe(3);
+    expect(history.undo()).toBe(2);
+    expect(history.undo()).toBeNull();
+    expect(history.canUndo).toBe(false);
+    expect(history.redo()).toBe(3);
+    expect(history.redo()).toBe(4);
+    expect(history.canRedo).toBe(false);
+  });
+
+  test('entry cap still keeps at least two snapshots for undo', () => {
+    const history = new SnapshotHistory<number>(1000, sizeOf, 1);
+    history.reset(1);
+    history.push(2);
+    history.push(3);
+    expect(history.length).toBe(2);
+    expect(history.byteSize).toBe(5);
+    expect(history.canUndo).toBe(true);
+    expect(history.undo()).toBe(2);
+    expect(history.canUndo).toBe(false);
+  });
+
+  test('entry cap applies after dropping a redo branch', () => {
+    const history = new SnapshotHistory<number>(1000, sizeOf, 3);
+    history.reset(1);
+    history.push(2);
+    history.push(3);
+    history.push(4);
+    expect(history.undo()).toBe(3);
+    history.push(9);
+    expect(history.length).toBe(3);
+    expect(history.byteSize).toBe(14);
+    expect(history.canRedo).toBe(false);
+    expect(history.current()).toBe(9);
+    expect(history.undo()).toBe(3);
+    expect(history.undo()).toBe(2);
+    expect(history.undo()).toBeNull();
+  });
+
+  test('default entry cap bounds long sessions on small canvases', () => {
+    const history = new SnapshotHistory<number>(Number.MAX_SAFE_INTEGER, sizeOf);
+    history.reset(0);
+    for (let i = 1; i <= DEFAULT_MAX_HISTORY_ENTRIES + 50; i++) history.push(i);
+    expect(history.length).toBe(DEFAULT_MAX_HISTORY_ENTRIES);
+    const last = DEFAULT_MAX_HISTORY_ENTRIES + 50;
+    const first = last - DEFAULT_MAX_HISTORY_ENTRIES + 1;
+    expect(history.byteSize).toBe(((first + last) * DEFAULT_MAX_HISTORY_ENTRIES) / 2);
+    expect(history.current()).toBe(last);
   });
 });
