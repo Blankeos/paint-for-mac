@@ -100,6 +100,22 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+function runEditableMenuAction(action: string, target: Element | null) {
+  if (action === 'select-all') {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      target.select();
+      return;
+    }
+  }
+  // Native menu items are custom, so route text-field editing shortcuts explicitly.
+  const command = action === 'select-all' ? 'selectAll' : action;
+  try {
+    document.execCommand(command);
+  } catch {
+    // Editing commands are best-effort when the webview disallows them.
+  }
+}
+
 function hasDraggedFiles(event: DragEvent): boolean {
   const types = event.dataTransfer?.types;
   return types ? Array.from(types).includes('Files') : false;
@@ -112,6 +128,8 @@ export default function Page() {
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let dragDepth = 0;
   let toastId = 0;
+  let disposed = false;
+  let unlistenMenu: (() => void) | undefined;
 
   const [state, setState] = createSignal<EngineState>(INITIAL_STATE);
   const [tool, setTool] = createSignal<ToolId>('brush');
@@ -538,6 +556,57 @@ export default function Page() {
     engine?.setSpaceHeld(false);
   }
 
+  function runMenuAction(id: string) {
+    if (document.activeElement && isEditableTarget(document.activeElement)) {
+      if (['undo', 'redo', 'cut', 'copy', 'select-all'].includes(id)) {
+        runEditableMenuAction(id, document.activeElement);
+        return;
+      }
+    }
+    if (dialog() || confirmRequest()) return;
+    switch (id) {
+      case 'new':
+        setDialog('new');
+        break;
+      case 'open':
+        openFilePicker();
+        break;
+      case 'export':
+        void exportPng();
+        break;
+      case 'undo':
+        undo();
+        break;
+      case 'redo':
+        redo();
+        break;
+      case 'cut':
+        void cutSelection();
+        break;
+      case 'copy':
+        void copyImage();
+        break;
+      case 'select-all':
+        selectAll();
+        break;
+      case 'clear':
+        clearCanvas();
+        break;
+      case 'zoom-in':
+        zoomIn();
+        break;
+      case 'zoom-out':
+        zoomOut();
+        break;
+      case 'actual-size':
+        actualSize();
+        break;
+      case 'fit':
+        fitCanvas();
+        break;
+    }
+  }
+
   createEffect(() => {
     const options = {
       tool: tool(),
@@ -581,9 +650,24 @@ export default function Page() {
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('paste', handlePasteEvent);
     window.addEventListener('blur', handleWindowBlur);
+
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) => listen<string>('paint://menu', (event) => runMenuAction(event.payload)))
+        .then((unlisten) => {
+          if (disposed) unlisten();
+          else unlistenMenu = unlisten;
+        })
+        .catch(() => {
+          // The native menu is optional; the in-page toolbar and shortcuts still work.
+        });
+    }
   });
 
   onCleanup(() => {
+    disposed = true;
+    unlistenMenu?.();
+    unlistenMenu = undefined;
     if (typeof window === 'undefined') return;
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('keyup', handleKeyUp);
