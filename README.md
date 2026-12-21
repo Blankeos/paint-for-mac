@@ -101,7 +101,21 @@ src/
   styles/App.css     Design tokens and all component styling
 src-tauri/           Tauri v1 shell, native menu bar, allowlist, icons and bundle metadata
 public/favicon.svg   App favicon
+docs/screenshot.png  App screenshot used in this README
+.github/workflows/   GitHub Actions CI workflow
 ```
+
+## Testing and CI
+
+`bun run check` runs the strict TypeScript typecheck (`tsc --noEmit`) followed by the unit test suite (`bun test`), which covers canvas drawing, shapes, text layout and rasterization, flood fill, selection, resize, undo history, preferences, and I/O helpers against a fake-canvas harness. `bun run build` produces the production site.
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push to `main` and on pull requests, on Ubuntu with Bun 1.4.4:
+
+1. `bun install --frozen-lockfile`
+2. `bun run check` (typecheck + tests)
+3. `bun run build`
+
+The Rust side is checked with `cargo check --manifest-path src-tauri/Cargo.toml` and packaged locally with `bun run tauri build --bundles app`.
 
 ## Canvas limits
 
