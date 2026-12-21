@@ -84,6 +84,71 @@ export async function readImageFromClipboard(): Promise<Blob | null> {
   return null;
 }
 
+export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'] as const;
+
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+};
+
+export function fileNameFromPath(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, '');
+  const base = trimmed.split(/[\\/]/).pop() ?? '';
+  return base || 'Imported image';
+}
+
+export function imageExtension(name: string): string {
+  const match = /\.([a-z0-9]+)$/i.exec(name.trim());
+  return match ? match[1].toLowerCase() : '';
+}
+
+export function imageMimeForFileName(name: string): string {
+  return IMAGE_MIME_TYPES[imageExtension(name)] ?? '';
+}
+
+export function isSupportedImageName(name: string): boolean {
+  return imageExtension(name) in IMAGE_MIME_TYPES;
+}
+
+export function isImageFile(file: { name?: string; type?: string }): boolean {
+  return Boolean(file.type?.startsWith('image/')) || isSupportedImageName(file.name ?? '');
+}
+
+export type PickedImage = { blob: Blob; name: string };
+
+/**
+ * Reads an image from an absolute path through the Tauri fs bridge. The path must already be
+ * allowed by the dialog-open scope (Tauri grants this to files picked with `dialog.open`).
+ */
+export async function readImageFileWithTauri(path: string): Promise<PickedImage> {
+  const { readBinaryFile } = await import('@tauri-apps/api/fs');
+  const bytes = await readBinaryFile(path);
+  const name = fileNameFromPath(path);
+  return { blob: new Blob([bytes], { type: imageMimeForFileName(name) }), name };
+}
+
+/**
+ * Opens the native image picker in the packaged Tauri app. Returns null when the dialog is
+ * cancelled. Rejects when the bridge is unavailable so the caller can fall back or report it.
+ */
+export async function pickImageWithTauri(): Promise<PickedImage | null> {
+  const { open } = await import('@tauri-apps/api/dialog');
+  const selection = await open({
+    title: 'Open image',
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'Images', extensions: [...IMAGE_EXTENSIONS] }],
+  });
+  const path = Array.isArray(selection) ? selection[0] : selection;
+  if (!path) return null;
+  return readImageFileWithTauri(path);
+}
+
 export function imageFileFromClipboard(data: DataTransfer | null): File | null {
   if (!data) return null;
   for (const item of Array.from(data.items ?? [])) {
@@ -93,7 +158,7 @@ export function imageFileFromClipboard(data: DataTransfer | null): File | null {
     }
   }
   for (const file of Array.from(data.files ?? [])) {
-    if (file.type.startsWith('image/')) return file;
+    if (isImageFile(file)) return file;
   }
   return null;
 }

@@ -14,7 +14,7 @@
       "all": false,
       "dialog": {
         "all": false,
-        "open": false,
+        "open": true,
         "save": true,
         "message": false,
         "ask": false,
@@ -22,7 +22,7 @@
       },
       "fs": {
         "all": false,
-        "readFile": false,
+        "readFile": true,
         "writeFile": true,
         "readDir": false,
         "copyFile": false,

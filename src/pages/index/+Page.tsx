@@ -9,7 +9,10 @@ import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
   imageFileFromClipboard,
+  isImageFile,
   isMacPlatform,
+  isTauriRuntime,
+  pickImageWithTauri,
   readImageFromClipboard,
   savePngBlob,
 } from '@/lib/io';
@@ -241,7 +244,21 @@ export default function Page() {
     }
   }
 
+  async function openNativeImagePicker() {
+    try {
+      const picked = await pickImageWithTauri();
+      if (!picked) return;
+      await importImage(picked.blob, picked.name);
+    } catch {
+      showToast("Couldn't open that image. Try dragging it in instead.", 'error');
+    }
+  }
+
   function openFilePicker() {
+    if (isTauriRuntime()) {
+      requestReplace(REPLACE_COPY.open, () => void openNativeImagePicker());
+      return;
+    }
     requestReplace(REPLACE_COPY.open, () => fileInputRef?.click());
   }
 
@@ -258,7 +275,7 @@ export default function Page() {
     setDropping(false);
     if (dialog() || confirmRequest()) return;
     const files = Array.from(event.dataTransfer?.files ?? []);
-    const file = files.find((candidate) => candidate.type.startsWith('image/'));
+    const file = files.find((candidate) => isImageFile(candidate));
     if (!file) {
       if (files.length > 0) {
         showToast("That file isn't an image. Try PNG, JPG, WebP, GIF, or SVG.", 'error');

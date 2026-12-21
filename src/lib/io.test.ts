@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, mock, test } from 'bun:test';
+import {
+  IMAGE_EXTENSIONS,
+  fileNameFromPath,
+  imageExtension,
+  imageFileFromClipboard,
+  imageMimeForFileName,
+  isImageFile,
+  isMacPlatform,
+  isSupportedImageName,
+  isTauriRuntime,
+  pickImageWithTauri,
+  readImageFileWithTauri,
+} from './io';
+
+const calls: { open: unknown[]; read: string[] } = { open: [], read: [] };
+let openResult: string | string[] | null = null;
+let openError: Error | null = null;
+let readResult: Uint8Array = new Uint8Array([137, 80, 78, 71]);
+let readError: Error | null = null;
+
+mock.module('@tauri-apps/api/dialog', () => ({
+  open: async (options: unknown) => {
+    calls.open.push(options);
+    if (openError) throw openError;
+    return openResult;
+  },
+}));
+
+mock.module('@tauri-apps/api/fs', () => ({
+  readBinaryFile: async (path: string) => {
+    calls.read.push(path);
+    if (readError) throw readError;
+    return readResult;
+  },
+}));
+
+function resetCalls() {
+  calls.open.length = 0;
+  calls.read.length = 0;
+  openResult = null;
+  openError = null;
+  readResult = new Uint8Array([137, 80, 78, 71]);
+  readError = null;
+}
+
+afterEach(() => {
+  resetCalls();
+});
+
+describe('image filename helpers', () => {
+  test('fileNameFromPath handles posix, windows and trailing separators', () => {
+    expect(fileNameFromPath('/Users/carlo/Pictures/sketch.png')).toBe('sketch.png');
+    expect(fileNameFromPath('C:\\Users\\carlo\\sketch.PNG')).toBe('sketch.PNG');
+    expect(fileNameFromPath('/tmp/folder/')).toBe('folder');
+    expect(fileNameFromPath('   ')).toBe('Imported image');
+  });
+
+  test('imageExtension and mime lookup are case-insensitive', () => {
+    expect(imageExtension('photo.JPEG')).toBe('jpeg');
+    expect(imageExtension('no-extension')).toBe('');
+    expect(imageExtension('trailing.')).toBe('');
+    expect(imageMimeForFileName('a.png')).toBe('image/png');
+    expect(imageMimeForFileName('a.JPG')).toBe('image/jpeg');
+    expect(imageMimeForFileName('a.jpeg')).toBe('image/jpeg');
+    expect(imageMimeForFileName('a.webp')).toBe('image/webp');
+    expect(imageMimeForFileName('a.gif')).toBe('image/gif');
+    expect(imageMimeForFileName('a.bmp')).toBe('image/bmp');
+    expect(imageMimeForFileName('a.svg')).toBe('image/svg+xml');
+    expect(imageMimeForFileName('a.txt')).toBe('');
+    expect(imageMimeForFileName('a.png.txt')).toBe('');
+  });
+
+  test('supported image names cover the dialog filter list', () => {
+    for (const extension of IMAGE_EXTENSIONS) {
+      expect(isSupportedImageName(`image.${extension}`)).toBe(true);
+    }
+    expect(isSupportedImageName('notes.txt')).toBe(false);
+    expect(isSupportedImageName('archive.png.zip')).toBe(false);
+  });
+
+  test('isImageFile falls back to the extension when the MIME type is missing', () => {
+    expect(isImageFile({ name: 'photo.jpg', type: '' })).toBe(true);
+    expect(isImageFile({ name: 'clip', type: 'image/png' })).toBe(true);
+    expect(isImageFile({ name: 'notes.txt', type: 'text/plain' })).toBe(false);
+    expect(isImageFile({ name: '', type: '' })).toBe(false);
+  });
+});
+
+describe('imageFileFromClipboard', () => {
+  test('returns null without clipboard data', () => {
+    expect(imageFileFromClipboard(null)).toBeNull();
+  });
+
+  test('prefers an image file item and skips non-image items', () => {
+    const imageFile = { name: 'clip.png', type: 'image/png' } as File;
+    const data = {
+      items: [
+        { kind: 'string', type: 'text/plain', getAsFile: () => null },
+        { kind: 'file', type: 'application/pdf', getAsFile: () => ({ name: 'doc.pdf', type: 'application/pdf' }) },
+        { kind: 'file', type: 'image/png', getAsFile: () => imageFile },
+      ],
+      files: [],
+    } as unknown as DataTransfer;
+    expect(imageFileFromClipboard(data)).toBe(imageFile);
+  });
+
+  test('falls back to dataTransfer.files, including images with an empty MIME type', () => {
+    const imageFile = { name: 'photo.JPG', type: '' } as File;
+    const data = {
+      items: [],
+      files: [{ name: 'notes.txt', type: 'text/plain' }, imageFile],
+    } as unknown as DataTransfer;
+    expect(imageFileFromClipboard(data)).toBe(imageFile);
+  });
+
+  test('returns null when the clipboard holds no image', () => {
+    const data = {
+      items: [],
+      files: [{ name: 'notes.txt', type: 'text/plain' }],
+    } as unknown as DataTransfer;
+    expect(imageFileFromClipboard(data)).toBeNull();
+  });
+});
+
+describe('platform detection', () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  function setNavigator(value: { platform?: string; userAgent?: string }) {
+    Object.defineProperty(globalThis, 'navigator', { value, configurable: true, writable: true });
+  }
+
+  afterEach(() => {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete (globalThis as unknown as { window?: unknown }).window;
+  });
+
+  test('isMacPlatform recognizes Apple platforms only', () => {
+    setNavigator({ platform: 'MacIntel' });
+    expect(isMacPlatform()).toBe(true);
+    setNavigator({ platform: '', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' });
+    expect(isMacPlatform()).toBe(true);
+    setNavigator({ platform: 'Win32', userAgent: 'Windows' });
+    expect(isMacPlatform()).toBe(false);
+    setNavigator({ platform: 'Linux x86_64', userAgent: 'X11; Linux' });
+    expect(isMacPlatform()).toBe(false);
+  });
+
+  test('isTauriRuntime detects the Tauri globals and stays false in a plain browser', () => {
+    delete (globalThis as unknown as { window?: unknown }).window;
+    expect(isTauriRuntime()).toBe(false);
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {};
+    expect(isTauriRuntime()).toBe(false);
+    (globalThis as unknown as { window: Record<string, unknown> }).window = { __TAURI__: {} };
+    expect(isTauriRuntime()).toBe(true);
+    (globalThis as unknown as { window: Record<string, unknown> }).window = { __TAURI_IPC__: () => {} };
+    expect(isTauriRuntime()).toBe(true);
+  });
+});
+
+describe('Tauri image reading', () => {
+  test('reads bytes from a path and infers the MIME type from the file name', async () => {
+    readResult = new Uint8Array([1, 2, 3, 4]);
+    const picked = await readImageFileWithTauri('/tmp/art/Sketch.SVG');
+    expect(calls.read).toEqual(['/tmp/art/Sketch.SVG']);
+    expect(picked.name).toBe('Sketch.SVG');
+    expect(picked.blob.type).toBe('image/svg+xml');
+    expect(new Uint8Array(await picked.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+  });
+
+  test('leaves the MIME type empty for unknown extensions so the decoder can sniff bytes', async () => {
+    const picked = await readImageFileWithTauri('/tmp/mystery.bin');
+    expect(picked.name).toBe('mystery.bin');
+    expect(picked.blob.type).toBe('');
+    expect(picked.blob.size).toBe(4);
+  });
+
+  test('propagates read failures', async () => {
+    readError = new Error('forbidden path');
+    await expect(readImageFileWithTauri('/tmp/secret.png')).rejects.toThrow('forbidden path');
+  });
+});
+
+describe('pickImageWithTauri', () => {
+  test('opens a filtered single-file dialog and reads the chosen image', async () => {
+    openResult = '/Users/carlo/Pictures/study.png';
+    const picked = await pickImageWithTauri();
+    expect(calls.open).toHaveLength(1);
+    expect(calls.open[0]).toMatchObject({
+      title: 'Open image',
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Images', extensions: [...IMAGE_EXTENSIONS] }],
+    });
+    expect(calls.read).toEqual(['/Users/carlo/Pictures/study.png']);
+    expect(picked?.name).toBe('study.png');
+    expect(picked?.blob.type).toBe('image/png');
+  });
+
+  test('returns null and skips fs when the dialog is cancelled', async () => {
+    openResult = null;
+    expect(await pickImageWithTauri()).toBeNull();
+    expect(calls.read).toHaveLength(0);
+  });
+
+  test('accepts the first entry when a dialog bridge returns a list', async () => {
+    openResult = ['/tmp/first.webp', '/tmp/second.png'];
+    const picked = await pickImageWithTauri();
+    expect(calls.read).toEqual(['/tmp/first.webp']);
+    expect(picked?.name).toBe('first.webp');
+    expect(picked?.blob.type).toBe('image/webp');
+  });
+
+  test('propagates dialog and fs bridge errors for the caller to handle', async () => {
+    openError = new Error('dialog bridge unavailable');
+    await expect(pickImageWithTauri()).rejects.toThrow('dialog bridge unavailable');
+    expect(calls.read).toHaveLength(0);
+
+    resetCalls();
+    openResult = '/tmp/blocked.png';
+    readError = new Error('path not allowed');
+    await expect(pickImageWithTauri()).rejects.toThrow('path not allowed');
+  });
+});
