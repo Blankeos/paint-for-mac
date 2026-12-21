@@ -19,13 +19,13 @@
 
   --ink: #211e1a;
   --ink-soft: #4c463e;
-  --muted: #6f675d;
-  --faint: #998f83;
+  --muted: #625a50;
+  --faint: #6b6258;
   --line: #e0d9cd;
   --line-soft: #ece6dc;
 
   --accent: #d9532b;
-  --accent-strong: #bd3f1b;
+  --accent-strong: #b03a16;
   --accent-hover: #a53514;
   --accent-tint: #f9e5dc;
 
@@ -480,6 +480,12 @@ button:focus-visible > .tooltip-right {
   background: var(--bg-hover);
 }
 
+.zoom-value:focus-visible,
+.icon-btn-compact:focus-visible,
+.status-btn:focus-visible {
+  outline-offset: 1px;
+}
+
 /* ==========================================================================
    Body layout
    ========================================================================== */
@@ -614,7 +620,15 @@ button:focus-visible > .tooltip-right {
 }
 
 .paint-canvas:focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
+  border-radius: 2px;
+}
+
+html.dialog-open,
+html.dialog-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .canvas-hint {
@@ -853,6 +867,17 @@ button:focus-visible > .tooltip-right {
   outline-offset: 2px;
 }
 
+@supports selector(:has(*)) {
+  .current-swatch:focus-within {
+    outline: none;
+  }
+
+  .current-swatch:has(.native-color-input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
 .native-color-input {
   position: absolute;
   inset: 0;
@@ -893,7 +918,7 @@ button:focus-visible > .tooltip-right {
 
 .hex-field:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.24);
 }
 
 .hex-field.invalid {
@@ -947,6 +972,10 @@ button:focus-visible > .tooltip-right {
   transition:
     transform 110ms ease,
     box-shadow 110ms ease;
+}
+
+.swatch:focus-visible {
+  z-index: 2;
 }
 
 .swatch:hover {
@@ -1149,12 +1178,16 @@ button:focus-visible > .tooltip-right {
 }
 
 .range:focus-visible {
-  outline: none;
+  border-radius: 99px;
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
 }
 
 .range:focus-visible::-webkit-slider-thumb {
+  border-color: var(--ink);
   box-shadow:
-    0 0 0 3px rgba(37, 99, 235, 0.35),
+    0 0 0 2px #fffdf9,
+    0 0 0 4px var(--focus),
     0 2px 5px rgba(40, 28, 15, 0.2);
 }
 
@@ -1177,6 +1210,13 @@ button:focus-visible > .tooltip-right {
   border: 1.5px solid #cfc6b8;
   border-radius: 50%;
   box-shadow: 0 2px 5px rgba(40, 28, 15, 0.2);
+}
+
+.range:focus-visible::-moz-range-thumb {
+  border-color: var(--ink);
+  box-shadow:
+    0 0 0 2px #fffdf9,
+    0 0 0 4px var(--focus);
 }
 
 .size-preview {
@@ -1498,9 +1538,23 @@ button:focus-visible > .tooltip-right {
   place-items: center;
   padding: 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #d5cdc1 transparent;
+  scrollbar-width: thin;
   background: rgba(30, 23, 15, 0.36);
   backdrop-filter: blur(5px) saturate(0.9);
   animation: backdrop-in 150ms ease both;
+}
+
+.dialog-backdrop::-webkit-scrollbar {
+  width: 8px;
+}
+
+.dialog-backdrop::-webkit-scrollbar-thumb {
+  background: #d5cdc1;
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background-clip: padding-box;
 }
 
 .dialog {
@@ -1508,6 +1562,8 @@ button:focus-visible > .tooltip-right {
   max-height: calc(100dvh - 32px);
   padding: 22px 22px 20px;
   overflow-y: auto;
+  scrollbar-color: #d5cdc1 transparent;
+  scrollbar-width: thin;
   background: #fbf8f3;
   border: 1px solid rgba(255, 255, 255, 0.7);
   border-radius: 18px;
@@ -1516,6 +1572,16 @@ button:focus-visible > .tooltip-right {
     0 8px 22px rgba(22, 14, 6, 0.16),
     inset 0 1px 0 rgba(255, 255, 255, 0.8);
   animation: dialog-in 190ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+.dialog::-webkit-scrollbar {
+  width: 8px;
+}
+
+.dialog::-webkit-scrollbar-thumb {
+  background: #d5cdc1;
+  border: 2px solid #fbf8f3;
+  border-radius: 99px;
 }
 
 .canvas-dialog {
@@ -1613,7 +1679,7 @@ button:focus-visible > .tooltip-right {
 
 .input-wrap:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.24);
 }
 
 .text-input {
@@ -2068,6 +2134,26 @@ button:focus-visible > .tooltip-right {
   }
 }
 
+@media (max-width: 640px) {
+  .dialog-backdrop {
+    padding: 16px;
+  }
+
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .shortcut-group:last-child dl {
+    grid-template-columns: 1fr;
+  }
+
+  .anchor-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 @media (max-width: 880px) {
   .doc-title {
     display: none;
@@ -2114,6 +2200,51 @@ button:focus-visible > .tooltip-right {
 
   .tool-btn {
     height: 36px;
+  }
+}
+
+/* ==========================================================================
+   Increased contrast
+   ========================================================================== */
+
+@media (prefers-contrast: more) {
+  :root {
+    --muted: #4c463e;
+    --faint: #544d45;
+    --line: #c9c0b2;
+    --line-soft: #d9d1c5;
+    --bg-hover: #e7e0d6;
+    --bg-active: #dbd3c7;
+  }
+
+  :focus-visible {
+    outline-width: 3px;
+  }
+
+  .btn-primary {
+    border-color: #6e240e;
+  }
+
+  .dialog {
+    border-color: #8f8474;
+  }
+
+  .tool-btn.active {
+    box-shadow: inset 0 0 0 2px #fffbf5;
+  }
+
+  .segment.active,
+  .preset-chip.active,
+  .anchor-cell.active {
+    outline: 1px solid var(--ink);
+    outline-offset: -2px;
+  }
+
+  .swatch.selected {
+    box-shadow:
+      inset 0 0 0 1px #1d1b18,
+      0 0 0 2px var(--bg-inspector),
+      0 0 0 4px var(--ink);
   }
 }
 
