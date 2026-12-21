@@ -201,6 +201,7 @@ export class PaintEngine {
   private pngBytes: number | null = null;
   private pngTimer: ReturnType<typeof setTimeout> | null = null;
   private pngToken = 0;
+  private loadToken = 0;
 
   private vw = 0;
   private vh = 0;
@@ -286,6 +287,7 @@ export class PaintEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.pngToken += 1;
+    this.loadToken += 1;
     if (this.pngTimer) clearTimeout(this.pngTimer);
     if (this.renderRaf !== null) cancelAnimationFrame(this.renderRaf);
     if (this.antsRaf !== null) cancelAnimationFrame(this.antsRaf);
@@ -381,6 +383,7 @@ export class PaintEngine {
     this.height = height;
     this.background = background;
     this.docName = name;
+    this.loadToken += 1;
     this.mode = { kind: 'idle' };
     this.resetSelectionState();
     this.checker = null;
@@ -407,10 +410,21 @@ export class PaintEngine {
     blob: Blob,
     fallbackName = 'Imported image'
   ): Promise<{ width: number; height: number; scaled: boolean }> {
+    const token = ++this.loadToken;
     const decoded = await decodeImage(blob);
     try {
-      if (!decoded.width || !decoded.height) throw new Error('Image has no dimensions');
+      if (
+        !Number.isFinite(decoded.width) ||
+        !Number.isFinite(decoded.height) ||
+        decoded.width < 1 ||
+        decoded.height < 1
+      ) {
+        throw new Error('Image has no dimensions');
+      }
       const fit = fitImageWithin(decoded.width, decoded.height);
+      if (!fit.width || !fit.height) throw new Error('Image has no dimensions');
+      // A newer import, new document or destroy superseded this decode while it was pending.
+      if (token !== this.loadToken || this.destroyed) return fit;
       const { base, ctx } = this.createBaseCanvas(fit.width, fit.height, 'transparent');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';

@@ -349,6 +349,17 @@ class FakeDocument {
 
 type FakeBitmap = { width: number; height: number; data: Uint8ClampedArray; close(): void };
 
+function makeBitmap(width: number, height: number, rgba: [number, number, number, number]): FakeBitmap {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    data[i * 4] = rgba[0];
+    data[i * 4 + 1] = rgba[1];
+    data[i * 4 + 2] = rgba[2];
+    data[i * 4 + 3] = rgba[3];
+  }
+  return { width, height, data, close() {} };
+}
+
 let activeDoc = new FakeDocument();
 let rafId = 0;
 const rafQueue = new Map<number, FrameRequestCallback>();
@@ -815,3 +826,53 @@ describe('workspace navigation', () => {
   });
 });
 
+describe('async image import', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  test('a slower older import does not overwrite a newer one', async () => {
+    const h = setup();
+    const first = deferred<FakeBitmap>();
+    const second = deferred<FakeBitmap>();
+    const blobA = { __bitmapPromise: first.promise } as unknown as Blob;
+    const blobB = { __bitmapPromise: second.promise } as unknown as Blob;
+
+    const loadA = h.engine.loadImage(blobA, 'first.png');
+    const loadB = h.engine.loadImage(blobB, 'second.png');
+
+    second.resolve(makeBitmap(20, 20, [255, 0, 0, 255]));
+    await loadB;
+    expect(h.state().width).toBe(20);
+    expect(h.state().docName).toBe('second');
+
+    first.resolve(makeBitmap(32, 32, [0, 0, 255, 255]));
+    await loadA;
+    expect(h.state().width).toBe(20);
+    expect(h.state().height).toBe(20);
+    expect(h.state().docName).toBe('second');
+    expect(isRed(pixelAt(h.base(), 10, 10))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('an import that resolves after newDocument does not clobber the new canvas', async () => {
+    const h = setup();
+    const pending = deferred<FakeBitmap>();
+    const blob = { __bitmapPromise: pending.promise } as unknown as Blob;
+
+    const load = h.engine.loadImage(blob, 'slow.png');
+    h.engine.newDocument(40, 30, 'white', 'Fresh');
+    pending.resolve(makeBitmap(24, 24, [255, 0, 0, 255]));
+    await load;
+
+    expect(h.state().width).toBe(40);
+    expect(h.state().height).toBe(30);
+    expect(h.state().docName).toBe('Fresh');
+    expect(isWhite(pixelAt(h.base(), 10, 10))).toBe(true);
+    h.engine.destroy();
+  });
+});
