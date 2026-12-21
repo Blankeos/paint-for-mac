@@ -256,7 +256,7 @@ export class PaintEngine {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
-    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerCancel);
     this.canvas.addEventListener('pointerleave', this.onPointerLeave);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
@@ -281,7 +281,7 @@ export class PaintEngine {
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
-    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerCancel);
     this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
@@ -912,6 +912,8 @@ export class PaintEngine {
       this.updateCursorCss();
       this.requestRender();
     }
+    // A drag can lose its pointerup when focus leaves the window; don't leave the engine stuck.
+    if (this.mode.kind !== 'idle') this.abortMode();
   };
 
   private onPointerDown = (event: PointerEvent) => {
@@ -1146,7 +1148,7 @@ export class PaintEngine {
       }
       case 'freehand': {
         const point = this.clampToDoc(doc);
-        this.strokeSegment(point);
+        this.finishStroke(point);
         this.baseCtx.restore();
         this.baseCtx.globalCompositeOperation = 'source-over';
         this.mode = { kind: 'idle' };
@@ -1203,6 +1205,45 @@ export class PaintEngine {
       }
     }
   };
+
+  private onPointerCancel = (event: PointerEvent) => {
+    const mode = this.mode;
+    if (mode.kind === 'idle' || mode.pointerId !== event.pointerId) return;
+    // pointercancel events can carry bogus coordinates, so abort from the stored mode state.
+    this.abortMode();
+  };
+
+  private abortMode() {
+    const mode = this.mode;
+    if (mode.kind === 'idle') return;
+    this.releasePointer(mode.pointerId);
+    switch (mode.kind) {
+      case 'pan':
+        break;
+      case 'freehand': {
+        // Keep the stroke up to the last known pointer position, never the cancel coordinates.
+        this.finishStroke(mode.lastPoint);
+        this.baseCtx.restore();
+        this.baseCtx.globalCompositeOperation = 'source-over';
+        this.pushHistory();
+        break;
+      }
+      case 'shape':
+        // Discard the uncommitted preview.
+        break;
+      case 'marquee':
+        this.resetSelectionState();
+        break;
+      case 'move-selection':
+        if (this.captureBase) this.baseCtx.putImageData(this.captureBase, 0, 0);
+        this.resetSelectionState();
+        break;
+    }
+    this.mode = { kind: 'idle' };
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+  }
 
   private onPointerLeave = () => {
     if (this.mode.kind !== 'idle') return;
@@ -1282,6 +1323,18 @@ export class PaintEngine {
     ctx.stroke();
     mode.lastPoint = point;
     mode.lastMid = mid;
+  }
+
+  private finishStroke(point: Point) {
+    const mode = this.mode;
+    if (mode.kind !== 'freehand') return;
+    const ctx = this.baseCtx;
+    ctx.beginPath();
+    ctx.moveTo(mode.lastMid.x, mode.lastMid.y);
+    ctx.quadraticCurveTo(mode.lastPoint.x, mode.lastPoint.y, point.x, point.y);
+    ctx.stroke();
+    mode.lastPoint = point;
+    mode.lastMid = point;
   }
 
   private drawShape(

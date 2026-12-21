@@ -1,0 +1,687 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PaintEngine, type EngineState, type ToastTone } from './engine';
+import type { Background, ShapeStyle, ToolId } from './paint';
+
+type Listener = (event: Record<string, unknown>) => void;
+
+type PathCall = { op: string; args: number[] };
+type PixelSource = { width: number; height: number; data: Uint8ClampedArray };
+
+class FakeContext {
+  fillStyle = '#000000';
+  strokeStyle = '#000000';
+  lineWidth = 1;
+  lineCap = 'butt';
+  lineJoin = 'miter';
+  globalAlpha = 1;
+  globalCompositeOperation = 'source-over';
+  imageSmoothingEnabled = false;
+  imageSmoothingQuality = 'low';
+  shadowColor = '';
+  shadowBlur = 0;
+  shadowOffsetY = 0;
+  lineDashOffset = 0;
+
+  currentPath: PathCall[] = [];
+  strokes: PathCall[][] = [];
+  fills: PathCall[][] = [];
+  private saved: Array<Record<string, unknown>> = [];
+
+  constructor(private readonly canvas: FakeCanvas) {}
+
+  save() {
+    this.saved.push({
+      fillStyle: this.fillStyle,
+      strokeStyle: this.strokeStyle,
+      lineWidth: this.lineWidth,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+      globalAlpha: this.globalAlpha,
+      globalCompositeOperation: this.globalCompositeOperation,
+      imageSmoothingEnabled: this.imageSmoothingEnabled,
+      imageSmoothingQuality: this.imageSmoothingQuality,
+      shadowColor: this.shadowColor,
+      shadowBlur: this.shadowBlur,
+      shadowOffsetY: this.shadowOffsetY,
+      lineDashOffset: this.lineDashOffset,
+    });
+  }
+
+  restore() {
+    const state = this.saved.pop();
+    if (state) Object.assign(this, state);
+  }
+
+  private color(): [number, number, number, number] | null {
+    const match = /^#([0-9a-f]{6})$/i.exec(String(this.fillStyle).trim());
+    if (!match) return null;
+    const value = parseInt(match[1], 16);
+    return [(value >> 16) & 255, (value >> 8) & 255, value & 255, 255];
+  }
+
+  fillRect(x: number, y: number, w: number, h: number) {
+    const color = this.color();
+    if (!color) return;
+    this.writeRect(x, y, w, h, color);
+  }
+
+  clearRect(x: number, y: number, w: number, h: number) {
+    this.writeRect(x, y, w, h, [0, 0, 0, 0]);
+  }
+
+  private writeRect(x: number, y: number, w: number, h: number, color: number[]) {
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const pixels = this.canvas.pixels;
+    const x0 = Math.max(0, Math.floor(x));
+    const y0 = Math.max(0, Math.floor(y));
+    const x1 = Math.min(cw, Math.ceil(x + w));
+    const y1 = Math.min(ch, Math.ceil(y + h));
+    for (let py = y0; py < y1; py++) {
+      for (let px = x0; px < x1; px++) {
+        const i = (py * cw + px) * 4;
+        pixels[i] = color[0];
+        pixels[i + 1] = color[1];
+        pixels[i + 2] = color[2];
+        pixels[i + 3] = color[3];
+      }
+    }
+  }
+
+  private sourceOf(source: unknown): PixelSource | null {
+    if (source instanceof FakeCanvas) {
+      return { width: source.width, height: source.height, data: source.pixels };
+    }
+    if (source && typeof source === 'object') {
+      const candidate = source as Partial<PixelSource> & { data?: unknown };
+      if (
+        typeof candidate.width === 'number' &&
+        typeof candidate.height === 'number' &&
+        candidate.data instanceof Uint8ClampedArray
+      ) {
+        return { width: candidate.width, height: candidate.height, data: candidate.data };
+      }
+    }
+    return null;
+  }
+
+  drawImage(source: unknown, ...args: number[]) {
+    const info = this.sourceOf(source);
+    if (!info) return;
+    let sx = 0;
+    let sy = 0;
+    let sw = info.width;
+    let sh = info.height;
+    let dx: number;
+    let dy: number;
+    let dw: number;
+    let dh: number;
+    if (args.length === 2) {
+      [dx, dy] = args;
+      dw = sw;
+      dh = sh;
+    } else if (args.length === 4) {
+      [dx, dy, dw, dh] = args;
+    } else if (args.length === 8) {
+      [sx, sy, sw, sh, dx, dy, dw, dh] = args;
+    } else {
+      return;
+    }
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const dest = this.canvas.pixels;
+    const x0 = Math.max(0, Math.floor(dx));
+    const y0 = Math.max(0, Math.floor(dy));
+    const x1 = Math.min(cw, Math.ceil(dx + dw));
+    const y1 = Math.min(ch, Math.ceil(dy + dh));
+    for (let py = y0; py < y1; py++) {
+      const srcY = Math.floor(sy + ((py + 0.5 - dy) / dh) * sh);
+      if (srcY < sy || srcY >= sy + sh) continue;
+      for (let px = x0; px < x1; px++) {
+        const srcX = Math.floor(sx + ((px + 0.5 - dx) / dw) * sw);
+        if (srcX < sx || srcX >= sx + sw) continue;
+        const si = (srcY * info.width + srcX) * 4;
+        const di = (py * cw + px) * 4;
+        const sa = info.data[si + 3] / 255;
+        if (sa === 0) continue;
+        if (sa === 1) {
+          dest[di] = info.data[si];
+          dest[di + 1] = info.data[si + 1];
+          dest[di + 2] = info.data[si + 2];
+          dest[di + 3] = 255;
+          continue;
+        }
+        const da = dest[di + 3] / 255;
+        const outA = sa + da * (1 - sa);
+        for (let c = 0; c < 3; c++) {
+          dest[di + c] =
+            (info.data[si + c] * sa + dest[di + c] * da * (1 - sa)) / (outA || 1);
+        }
+        dest[di + 3] = Math.round(outA * 255);
+      }
+    }
+  }
+
+  getImageData(sx: number, sy: number, sw: number, sh: number) {
+    const data = new Uint8ClampedArray(sw * sh * 4);
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const pixels = this.canvas.pixels;
+    for (let y = 0; y < sh; y++) {
+      const py = sy + y;
+      if (py < 0 || py >= ch) continue;
+      for (let x = 0; x < sw; x++) {
+        const px = sx + x;
+        if (px < 0 || px >= cw) continue;
+        const si = (py * cw + px) * 4;
+        const di = (y * sw + x) * 4;
+        data[di] = pixels[si];
+        data[di + 1] = pixels[si + 1];
+        data[di + 2] = pixels[si + 2];
+        data[di + 3] = pixels[si + 3];
+      }
+    }
+    return { data, width: sw, height: sh, colorSpace: 'srgb' } as unknown as ImageData;
+  }
+
+  putImageData(image: ImageData, dx: number, dy: number) {
+    const source = image as unknown as PixelSource;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const dest = this.canvas.pixels;
+    for (let y = 0; y < source.height; y++) {
+      const py = dy + y;
+      if (py < 0 || py >= ch) continue;
+      for (let x = 0; x < source.width; x++) {
+        const px = dx + x;
+        if (px < 0 || px >= cw) continue;
+        const si = (y * source.width + x) * 4;
+        const di = (py * cw + px) * 4;
+        dest[di] = source.data[si];
+        dest[di + 1] = source.data[si + 1];
+        dest[di + 2] = source.data[si + 2];
+        dest[di + 3] = source.data[si + 3];
+      }
+    }
+  }
+
+  beginPath() {
+    this.currentPath = [];
+  }
+  moveTo(x: number, y: number) {
+    this.currentPath.push({ op: 'moveTo', args: [x, y] });
+  }
+  lineTo(x: number, y: number) {
+    this.currentPath.push({ op: 'lineTo', args: [x, y] });
+  }
+  quadraticCurveTo(cx: number, cy: number, x: number, y: number) {
+    this.currentPath.push({ op: 'quadraticCurveTo', args: [cx, cy, x, y] });
+  }
+  arc(...args: number[]) {
+    this.currentPath.push({ op: 'arc', args });
+  }
+  ellipse(...args: number[]) {
+    this.currentPath.push({ op: 'ellipse', args });
+  }
+  rect(...args: number[]) {
+    this.currentPath.push({ op: 'rect', args });
+  }
+  stroke() {
+    this.strokes.push(this.currentPath.slice());
+  }
+  fill() {
+    this.fills.push(this.currentPath.slice());
+  }
+  strokeRect(...args: number[]) {
+    this.strokes.push([{ op: 'strokeRect', args }]);
+  }
+  clip() {}
+  setTransform() {}
+  translate() {}
+  scale() {}
+  setLineDash() {}
+  createPattern() {
+    return {};
+  }
+}
+
+class FakeCanvas {
+  private _width = 300;
+  private _height = 150;
+  private _pixels = new Uint8ClampedArray(300 * 150 * 4);
+  readonly style: Record<string, string> = { cursor: '' };
+  readonly listeners = new Map<string, Set<Listener>>();
+  readonly captured = new Set<number>();
+  readonly ctx: FakeContext = new FakeContext(this);
+  rect = { left: 0, top: 0, width: 400, height: 250 };
+  focused = false;
+
+  constructor(width = 300, height = 150) {
+    this.width = width;
+    this.height = height;
+  }
+
+  get width() {
+    return this._width;
+  }
+  set width(value: number) {
+    this._width = value;
+    this.allocate();
+  }
+  get height() {
+    return this._height;
+  }
+  set height(value: number) {
+    this._height = value;
+    this.allocate();
+  }
+  get pixels() {
+    return this._pixels;
+  }
+  private allocate() {
+    this._pixels = new Uint8ClampedArray(Math.max(0, this._width * this._height * 4));
+  }
+
+  getContext(type: string) {
+    if (type !== '2d') return null;
+    return this.ctx as unknown as CanvasRenderingContext2D;
+  }
+  getBoundingClientRect() {
+    return {
+      left: this.rect.left,
+      top: this.rect.top,
+      width: this.rect.width,
+      height: this.rect.height,
+      right: this.rect.left + this.rect.width,
+      bottom: this.rect.top + this.rect.height,
+      x: this.rect.left,
+      y: this.rect.top,
+      toJSON() {},
+    } as DOMRect;
+  }
+  focus() {
+    this.focused = true;
+  }
+  addEventListener(type: string, listener: Listener) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+  removeEventListener(type: string, listener: Listener) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  dispatch(type: string, event: Record<string, unknown> = {}) {
+    const payload: Record<string, unknown> = {
+      preventDefault() {},
+      stopPropagation() {},
+      ...event,
+    };
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(payload);
+  }
+  setPointerCapture(pointerId: number) {
+    this.captured.add(pointerId);
+  }
+  releasePointerCapture(pointerId: number) {
+    this.captured.delete(pointerId);
+  }
+  hasPointerCapture(pointerId: number) {
+    return this.captured.has(pointerId);
+  }
+  toBlob(callback: (blob: Blob | null) => void, type = 'image/png') {
+    callback(new Blob([new Uint8Array(this._pixels)], { type }));
+  }
+}
+
+class FakeDocument {
+  readonly created: FakeCanvas[] = [];
+  createElement(tag: string) {
+    if (tag !== 'canvas') throw new Error(`Unsupported element: ${tag}`);
+    const canvas = new FakeCanvas();
+    this.created.push(canvas);
+    return canvas as unknown as HTMLCanvasElement;
+  }
+}
+
+type FakeBitmap = { width: number; height: number; data: Uint8ClampedArray; close(): void };
+
+let activeDoc = new FakeDocument();
+let rafId = 0;
+const rafQueue = new Map<number, FrameRequestCallback>();
+const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+
+function setGlobal(key: string, value: unknown) {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (!originalGlobals.has(key)) {
+    originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  g[key] = value;
+}
+
+beforeAll(() => {
+  setGlobal('document', {
+    createElement: (tag: string) => activeDoc.createElement(tag),
+  });
+  setGlobal('window', {
+    devicePixelRatio: 1,
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  setGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const id = ++rafId;
+    rafQueue.set(id, callback);
+    return id;
+  });
+  setGlobal('cancelAnimationFrame', (id: number) => {
+    rafQueue.delete(id);
+  });
+  setGlobal('ResizeObserver', undefined);
+  setGlobal('createImageBitmap', (source: { __bitmap?: FakeBitmap; __bitmapPromise?: Promise<FakeBitmap> }) => {
+    if (source?.__bitmapPromise) return source.__bitmapPromise;
+    if (source?.__bitmap) return Promise.resolve(source.__bitmap);
+    return Promise.reject(new Error('Could not decode'));
+  });
+});
+
+afterAll(() => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  for (const [key, descriptor] of originalGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete g[key];
+  }
+  originalGlobals.clear();
+});
+
+type EngineOptions = {
+  tool: ToolId;
+  color: string;
+  size: number;
+  shapeStyle: ShapeStyle;
+  fillTolerance: number;
+};
+
+type Harness = {
+  engine: PaintEngine;
+  canvas: FakeCanvas;
+  doc: FakeDocument;
+  state: () => EngineState;
+  toasts: Array<{ message: string; tone?: ToastTone }>;
+  picks: string[];
+  options: EngineOptions;
+  clientOf: (docX: number, docY: number) => { clientX: number; clientY: number };
+  base: () => FakeCanvas;
+};
+
+function setup(overrides: Partial<EngineOptions> & {
+  width?: number;
+  height?: number;
+  background?: Background;
+  name?: string;
+} = {}): Harness {
+  activeDoc = new FakeDocument();
+  const canvas = new FakeCanvas(400, 250);
+  const doc = activeDoc;
+  let latest: EngineState | null = null;
+  const toasts: Array<{ message: string; tone?: ToastTone }> = [];
+  const picks: string[] = [];
+  const options: EngineOptions = {
+    tool: overrides.tool ?? 'rect',
+    color: overrides.color ?? '#ff0000',
+    size: overrides.size ?? 1,
+    shapeStyle: overrides.shapeStyle ?? 'filled',
+    fillTolerance: overrides.fillTolerance ?? 0,
+  };
+  const engine = new PaintEngine(canvas as unknown as HTMLCanvasElement, {
+    ...options,
+    initial: {
+      width: overrides.width ?? 16,
+      height: overrides.height ?? 16,
+      background: overrides.background ?? 'white',
+      name: overrides.name ?? 'Test',
+    },
+    onChange: (next) => {
+      latest = next;
+    },
+    onToast: (message, tone) => {
+      toasts.push({ message, tone });
+    },
+    onColorPick: (hex) => {
+      picks.push(hex);
+    },
+  });
+  const state = () => {
+    if (!latest) throw new Error('Engine has not emitted state');
+    return latest;
+  };
+  const clientOf = (docX: number, docY: number) => {
+    const current = state();
+    return {
+      clientX: canvas.rect.left + current.panX + docX * current.zoom,
+      clientY: canvas.rect.top + current.panY + docY * current.zoom,
+    };
+  };
+  return {
+    engine,
+    canvas,
+    doc,
+    state,
+    toasts,
+    picks,
+    options,
+    clientOf,
+    base: () => (engine as unknown as { base: FakeCanvas }).base,
+  };
+}
+
+function setTool(h: Harness, tool: ToolId, overrides: Partial<EngineOptions> = {}) {
+  Object.assign(h.options, { tool, ...overrides });
+  h.engine.setOptions({ ...h.options });
+}
+
+function pointer(
+  canvas: FakeCanvas,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  client: { clientX: number; clientY: number },
+  extra: Record<string, unknown> = {}
+) {
+  canvas.dispatch(type, {
+    pointerId: 1,
+    button: 0,
+    clientX: client.clientX,
+    clientY: client.clientY,
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    ...extra,
+  });
+}
+
+function drag(
+  h: Harness,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  end: 'pointerup' | 'pointercancel' = 'pointerup'
+) {
+  pointer(h.canvas, 'pointerdown', h.clientOf(from.x, from.y));
+  pointer(h.canvas, 'pointermove', h.clientOf(to.x, to.y));
+  pointer(h.canvas, end, h.clientOf(to.x, to.y));
+}
+
+function pixelAt(canvas: FakeCanvas, x: number, y: number): number[] {
+  const i = (y * canvas.width + x) * 4;
+  return [canvas.pixels[i], canvas.pixels[i + 1], canvas.pixels[i + 2], canvas.pixels[i + 3]];
+}
+
+function isWhite(pixel: number[]) {
+  return pixel.length === 4 && pixel.every((channel) => channel === 255);
+}
+
+function isRed(pixel: number[]) {
+  return pixel[0] === 255 && pixel[1] === 0 && pixel[2] === 0 && pixel[3] === 255;
+}
+
+describe('freehand strokes', () => {
+  test('extends the stroke all the way to the pointerup point', () => {
+    const h = setup({ tool: 'pencil', color: '#ff0000', size: 2 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(4, 4));
+    pointer(h.canvas, 'pointerup', h.clientOf(10, 4));
+
+    const strokes = h.base().ctx.strokes;
+    expect(strokes.length).toBeGreaterThan(0);
+    const last = strokes[strokes.length - 1];
+    const curve = last[last.length - 1];
+    expect(curve.op).toBe('quadraticCurveTo');
+    expect(curve.args[2]).toBeCloseTo(10, 5);
+    expect(curve.args[3]).toBeCloseTo(4, 5);
+    h.engine.destroy();
+  });
+
+  test('continues from the last curve to the release point after moves', () => {
+    const h = setup({ tool: 'pencil', color: '#ff0000', size: 2 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(4, 4));
+    pointer(h.canvas, 'pointermove', h.clientOf(8, 4));
+    pointer(h.canvas, 'pointerup', h.clientOf(12, 4));
+
+    const strokes = h.base().ctx.strokes;
+    const last = strokes[strokes.length - 1];
+    expect(last[last.length - 1].op).toBe('quadraticCurveTo');
+    expect(last[last.length - 1].args[2]).toBeCloseTo(12, 5);
+    expect(last[last.length - 1].args[3]).toBeCloseTo(4, 5);
+    h.engine.destroy();
+  });
+
+  test('pointercancel ends a freehand stroke at the last known point, not cancel coordinates', () => {
+    const h = setup({ tool: 'pencil', color: '#ff0000', size: 2 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(4, 4));
+    pointer(h.canvas, 'pointermove', h.clientOf(9, 4));
+    pointer(h.canvas, 'pointercancel', { clientX: 9999, clientY: -9999 });
+
+    const strokes = h.base().ctx.strokes;
+    const last = strokes[strokes.length - 1];
+    const curve = last[last.length - 1];
+    expect(curve.op).toBe('quadraticCurveTo');
+    expect(curve.args[2]).toBeCloseTo(9, 5);
+    expect(curve.args[3]).toBeCloseTo(4, 5);
+
+    // Interaction is over: a fresh drag is accepted.
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('freehand');
+    pointer(h.canvas, 'pointerup', h.clientOf(2, 2));
+    h.engine.destroy();
+  });
+});
+
+describe('cancelled pointer interactions', () => {
+  test('pointercancel discards an uncommitted shape preview', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    pointer(h.canvas, 'pointermove', h.clientOf(12, 12));
+    pointer(h.canvas, 'pointercancel', { clientX: 500, clientY: 400 });
+
+    expect(isWhite(pixelAt(h.base(), 6, 6))).toBe(true);
+    expect(h.state().canUndo).toBe(false);
+    expect(h.state().dirty).toBe(false);
+    expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('idle');
+
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 6 });
+    expect(isRed(pixelAt(h.base(), 4, 4))).toBe(true);
+    expect(h.state().canUndo).toBe(true);
+    expect(h.state().dirty).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('pointercancel during a selection move restores the pixels and clears the selection', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 5, y: 5 });
+    expect(isRed(pixelAt(h.base(), 3, 3))).toBe(true);
+
+    setTool(h, 'select');
+    drag(h, { x: 1, y: 1 }, { x: 6, y: 6 });
+    expect(h.state().hasSelection).toBe(true);
+
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    pointer(h.canvas, 'pointermove', h.clientOf(9, 2));
+    pointer(h.canvas, 'pointercancel', { clientX: 300, clientY: 200 });
+
+    expect(h.state().hasSelection).toBe(false);
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 3, 3))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 9, 2))).toBe(true);
+
+    // The cancelled move did not add a history entry: one undo removes the original square.
+    h.engine.undo();
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(h.state().dirty).toBe(false);
+    expect(h.state().canUndo).toBe(false);
+    h.engine.destroy();
+  });
+});
+
+describe('workspace navigation', () => {
+  function wheel(
+    h: Harness,
+    view: { x: number; y: number },
+    deltaY: number,
+    extra: Record<string, unknown> = {}
+  ) {
+    h.canvas.dispatch('wheel', {
+      deltaX: 0,
+      deltaY,
+      deltaMode: 0,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      clientX: h.canvas.rect.left + view.x,
+      clientY: h.canvas.rect.top + view.y,
+      ...extra,
+    });
+  }
+
+  test('ctrl+wheel zoom keeps the document point under the cursor fixed and clamps', () => {
+    const h = setup();
+    const anchor = { x: 230, y: 150 };
+    const before = h.state();
+    const docBefore = {
+      x: (anchor.x - before.panX) / before.zoom,
+      y: (anchor.y - before.panY) / before.zoom,
+    };
+
+    wheel(h, anchor, -120, { ctrlKey: true });
+    const zoomed = h.state();
+    expect(zoomed.zoom).toBeGreaterThan(before.zoom);
+    const docAfter = {
+      x: (anchor.x - zoomed.panX) / zoomed.zoom,
+      y: (anchor.y - zoomed.panY) / zoomed.zoom,
+    };
+    expect(Math.abs(docAfter.x - docBefore.x)).toBeLessThan(0.5);
+    expect(Math.abs(docAfter.y - docBefore.y)).toBeLessThan(0.5);
+
+    for (let i = 0; i < 40; i++) wheel(h, anchor, -120, { ctrlKey: true });
+    expect(h.state().zoom).toBe(32);
+    for (let i = 0; i < 80; i++) wheel(h, anchor, 120, { ctrlKey: true });
+    expect(h.state().zoom).toBe(0.05);
+    h.engine.destroy();
+  });
+
+  test('plain wheel pans without changing zoom', () => {
+    const h = setup();
+    const before = h.state();
+    wheel(h, { x: 100, y: 100 }, 40, { deltaX: 10 });
+    const after = h.state();
+    expect(after.zoom).toBe(before.zoom);
+    expect(after.panX).toBe(before.panX - 10);
+    expect(after.panY).toBe(before.panY - 40);
+    h.engine.destroy();
+  });
+});
+
