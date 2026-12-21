@@ -15,6 +15,7 @@ const TOOL_ICON: Record<ToolId, IconName> = {
   ellipse: 'ellipse',
   fill: 'fill',
   eyedropper: 'eyedropper',
+  text: 'text',
 };
 
 type ToolRailProps = {

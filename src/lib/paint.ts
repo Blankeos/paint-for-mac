@@ -8,7 +8,8 @@ export type ToolId =
   | 'rect'
   | 'ellipse'
   | 'fill'
-  | 'eyedropper';
+  | 'eyedropper'
+  | 'text';
 
 export type Background = 'white' | 'transparent';
 export type ShapeStyle = 'outline' | 'filled';
@@ -37,6 +38,148 @@ export const CANVAS_PRESETS = [
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+export type TextFont = 'sans' | 'serif' | 'mono';
+
+export type TextOptions = {
+  font: TextFont;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+};
+
+export const TEXT_SIZE = {
+  min: 10,
+  max: 120,
+  default: 32,
+} as const;
+
+export const TEXT_FONTS: readonly { id: TextFont; label: string; stack: string }[] = [
+  {
+    id: 'sans',
+    label: 'Sans',
+    stack: "system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', sans-serif",
+  },
+  {
+    id: 'serif',
+    label: 'Serif',
+    stack: "'Iowan Old Style', Georgia, 'Times New Roman', serif",
+  },
+  {
+    id: 'mono',
+    label: 'Mono',
+    stack: "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace",
+  },
+];
+
+export const DEFAULT_TEXT_OPTIONS: TextOptions = {
+  font: 'sans',
+  size: TEXT_SIZE.default,
+  bold: false,
+  italic: false,
+};
+
+export function isTextFont(value: unknown): value is TextFont {
+  return value === 'sans' || value === 'serif' || value === 'mono';
+}
+
+export function clampTextSize(value: number): number {
+  if (!Number.isFinite(value)) return TEXT_SIZE.default;
+  return Math.round(clamp(value, TEXT_SIZE.min, TEXT_SIZE.max));
+}
+
+export function textFontStack(font: TextFont): string {
+  return (TEXT_FONTS.find((entry) => entry.id === font) ?? TEXT_FONTS[0]).stack;
+}
+
+export function textFontLabel(font: TextFont): string {
+  return (TEXT_FONTS.find((entry) => entry.id === font) ?? TEXT_FONTS[0]).label;
+}
+
+export function normalizeTextOptions(input?: Partial<TextOptions> | null): TextOptions {
+  return {
+    font: isTextFont(input?.font) ? input.font : DEFAULT_TEXT_OPTIONS.font,
+    size:
+      input && typeof input.size === 'number'
+        ? clampTextSize(input.size)
+        : DEFAULT_TEXT_OPTIONS.size,
+    bold: Boolean(input?.bold),
+    italic: Boolean(input?.italic),
+  };
+}
+
+/** Canvas/CSS `font` shorthand for the chosen text options. */
+export function textFontCss(options: TextOptions): string {
+  const normalized = normalizeTextOptions(options);
+  const style = normalized.italic ? 'italic ' : '';
+  const weight = normalized.bold ? '700 ' : '400 ';
+  return `${style}${weight}${normalized.size}px ${textFontStack(normalized.font)}`;
+}
+
+export function textLineHeight(size: number): number {
+  const safe = clampTextSize(size);
+  return Math.max(safe + 2, Math.round(safe * 1.25));
+}
+
+export function splitTextLines(text: string): string[] {
+  return String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
+}
+
+export type TextBlockLayout = {
+  lines: string[];
+  lineHeight: number;
+  width: number;
+  height: number;
+};
+
+/** Lays out the lines of a text block using a caller-supplied line measurer. */
+export function layoutTextBlock(
+  text: string,
+  size: number,
+  measure: (line: string) => number
+): TextBlockLayout {
+  const lines = splitTextLines(text);
+  const safeSize = clampTextSize(size);
+  const lineHeight = textLineHeight(safeSize);
+  let width = 0;
+  for (const line of lines) {
+    const measured = measure(line);
+    if (Number.isFinite(measured) && measured > width) width = measured;
+  }
+  return { lines, lineHeight, width, height: lines.length * lineHeight };
+}
+
+/** True when the text block would leave at least one visible glyph. */
+export function textHasInk(text: string): boolean {
+  return splitTextLines(text).some((line) => line.trim().length > 0);
+}
+
+export type TextViewport = { zoom: number; panX: number; panY: number };
+
+export type TextOverlayPlacement = {
+  left: number;
+  top: number;
+  fontSize: number;
+  lineHeight: number;
+};
+
+/** Where the inline editor sits over the canvas, in workspace pixels. */
+export function textOverlayPlacement(
+  anchor: Point,
+  view: TextViewport,
+  size: number
+): TextOverlayPlacement {
+  const safeSize = clampTextSize(size);
+  const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1;
+  return {
+    left: view.panX + anchor.x * zoom,
+    top: view.panY + anchor.y * zoom,
+    fontSize: safeSize * zoom,
+    lineHeight: textLineHeight(safeSize) * zoom,
+  };
 }
 
 /** Accepts `#abc`, `abc`, `#aabbcc` or `aabbcc`; returns lowercase `#rrggbb` or null. */

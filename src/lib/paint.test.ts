@@ -2,6 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { DEFAULT_MAX_HISTORY_ENTRIES, SnapshotHistory } from './history';
 import {
   CANVAS_LIMITS,
+  DEFAULT_TEXT_OPTIONS,
+  TEXT_FONTS,
+  TEXT_SIZE,
+  clampTextSize,
   constrainEnd,
   fileStem,
   fitImageWithin,
@@ -10,11 +14,20 @@ import {
   hexToRgba,
   isCanvasBlank,
   isLightColor,
+  layoutTextBlock,
   normalizeHex,
   normalizeRect,
+  normalizeTextOptions,
   resizePlacement,
   rgbToHex,
   safeFileName,
+  splitTextLines,
+  textFontCss,
+  textFontLabel,
+  textFontStack,
+  textHasInk,
+  textLineHeight,
+  textOverlayPlacement,
   validateCanvasSize,
   type RGBA,
 } from './paint';
@@ -523,5 +536,116 @@ describe('SnapshotHistory', () => {
     const first = last - DEFAULT_MAX_HISTORY_ENTRIES + 1;
     expect(history.byteSize).toBe(((first + last) * DEFAULT_MAX_HISTORY_ENTRIES) / 2);
     expect(history.current()).toBe(last);
+  });
+});
+
+describe('text options and layout', () => {
+  test('ships three font families with usable CSS stacks', () => {
+    expect(TEXT_FONTS.map((font) => font.id)).toEqual(['sans', 'serif', 'mono']);
+    expect(TEXT_FONTS.map((font) => font.label)).toEqual(['Sans', 'Serif', 'Mono']);
+    const generic: Record<string, string> = { sans: 'sans-serif', serif: 'serif', mono: 'monospace' };
+    for (const font of TEXT_FONTS) {
+      expect(font.stack.trim().length).toBeGreaterThan(0);
+      expect(font.stack.endsWith(generic[font.id])).toBe(true);
+      expect(textFontStack(font.id)).toBe(font.stack);
+      expect(textFontLabel(font.id)).toBe(font.label);
+    }
+  });
+
+  test('clamps text sizes and normalizes malformed options', () => {
+    expect(DEFAULT_TEXT_OPTIONS).toEqual({ font: 'sans', size: TEXT_SIZE.default, bold: false, italic: false });
+    expect(clampTextSize(1)).toBe(TEXT_SIZE.min);
+    expect(clampTextSize(999)).toBe(TEXT_SIZE.max);
+    expect(clampTextSize(31.6)).toBe(32);
+    expect(clampTextSize(Number.NaN)).toBe(TEXT_SIZE.default);
+    expect(clampTextSize(Number.POSITIVE_INFINITY)).toBe(TEXT_SIZE.default);
+    expect(normalizeTextOptions()).toEqual(DEFAULT_TEXT_OPTIONS);
+    expect(normalizeTextOptions({ font: 'serif', size: 5, bold: true })).toEqual({
+      font: 'serif',
+      size: TEXT_SIZE.min,
+      bold: true,
+      italic: false,
+    });
+    expect(
+      normalizeTextOptions({ font: 'comic' as never, size: 400, bold: 1 as never, italic: true })
+    ).toEqual({ font: 'sans', size: TEXT_SIZE.max, bold: true, italic: true });
+  });
+
+  test('builds canvas font strings from weight, slant, size, and stack', () => {
+    expect(textFontCss({ font: 'serif', size: 40, bold: false, italic: false })).toBe(
+      `400 40px ${textFontStack('serif')}`
+    );
+    expect(textFontCss({ font: 'mono', size: 18, bold: true, italic: true })).toBe(
+      `italic 700 18px ${textFontStack('mono')}`
+    );
+    // Out-of-range sizes are normalized before building the shorthand.
+    expect(textFontCss({ font: 'sans', size: 500, bold: true, italic: false })).toBe(
+      `700 ${TEXT_SIZE.max}px ${textFontStack('sans')}`
+    );
+  });
+
+  test('line height grows with size and keeps lines from colliding', () => {
+    for (const size of [TEXT_SIZE.min, 16, 32, 64, TEXT_SIZE.max]) {
+      expect(textLineHeight(size)).toBeGreaterThan(size);
+      expect(textLineHeight(size)).toBeGreaterThanOrEqual(Math.round(size * 1.25));
+    }
+  });
+
+  test('splits lines across every newline convention', () => {
+    expect(splitTextLines('')).toEqual(['']);
+    expect(splitTextLines('one line')).toEqual(['one line']);
+    expect(splitTextLines('a\nb')).toEqual(['a', 'b']);
+    expect(splitTextLines('a\r\nb\rc')).toEqual(['a', 'b', 'c']);
+    expect(splitTextLines('a\n')).toEqual(['a', '']);
+    expect(splitTextLines(null as unknown as string)).toEqual(['']);
+  });
+
+  test('detects visible ink so blank entries are not committed', () => {
+    expect(textHasInk('hello')).toBe(true);
+    expect(textHasInk('  \n\t')).toBe(false);
+    expect(textHasInk('')).toBe(false);
+    expect(textHasInk('\n\n')).toBe(false);
+    expect(textHasInk(' \n x')).toBe(true);
+  });
+
+  test('lays out multiline blocks using the supplied measurer', () => {
+    const layout = layoutTextBlock('Hello\nWider line\n', 32, (line) => line.length * 10);
+    expect(layout.lines).toEqual(['Hello', 'Wider line', '']);
+    expect(layout.width).toBe(100);
+    expect(layout.lineHeight).toBe(textLineHeight(32));
+    expect(layout.height).toBe(layout.lineHeight * 3);
+
+    const empty = layoutTextBlock('', 32, () => 0);
+    expect(empty.width).toBe(0);
+    expect(empty.height).toBe(textLineHeight(32));
+    // Non-finite measurements never poison the width.
+    const guarded = layoutTextBlock('x', 32, () => Number.NaN);
+    expect(guarded.width).toBe(0);
+  });
+
+  test('places the inline editor over the canvas through pan and zoom', () => {
+    expect(textOverlayPlacement({ x: 100, y: 50 }, { zoom: 1, panX: 20, panY: 10 }, 32)).toEqual({
+      left: 120,
+      top: 60,
+      fontSize: 32,
+      lineHeight: textLineHeight(32),
+    });
+    const zoomed = textOverlayPlacement(
+      { x: 100, y: 50 },
+      { zoom: 2, panX: -40, panY: 15 },
+      20
+    );
+    expect(zoomed.left).toBe(160);
+    expect(zoomed.top).toBe(115);
+    expect(zoomed.fontSize).toBe(40);
+    expect(zoomed.lineHeight).toBe(textLineHeight(20) * 2);
+    // Invalid zoom falls back to 1:1 rather than producing NaN positions.
+    const fallback = textOverlayPlacement({ x: 10, y: 20 }, { zoom: 0, panX: 5, panY: 5 }, 999);
+    expect(fallback).toEqual({
+      left: 15,
+      top: 25,
+      fontSize: TEXT_SIZE.max,
+      lineHeight: textLineHeight(TEXT_SIZE.max),
+    });
   });
 });

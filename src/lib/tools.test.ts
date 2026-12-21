@@ -25,6 +25,7 @@ describe('tool metadata', () => {
       'ellipse',
       'fill',
       'eyedropper',
+      'text',
     ];
     expect(TOOLS.map((tool) => tool.id).sort()).toEqual([...allIds].sort());
     expect(new Set(TOOLS.map((tool) => tool.id)).size).toBe(TOOLS.length);

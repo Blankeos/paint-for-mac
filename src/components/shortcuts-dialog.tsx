@@ -39,6 +39,7 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
         { keys: ['O'], label: 'Ellipse' },
         { keys: ['G'], label: 'Fill' },
         { keys: ['I'], label: 'Eyedropper' },
+        { keys: ['T'], label: 'Text' },
       ],
     },
     {
@@ -51,7 +52,8 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
         { keys: [mod, 'V'], label: 'Paste image as new canvas' },
         { keys: [mod, 'A'], label: 'Select the whole canvas' },
         { keys: ['Enter'], label: 'Apply floating selection' },
-        { keys: ['Esc'], label: 'Cancel selection' },
+        { keys: [mod, 'Enter'], label: 'Commit text' },
+        { keys: ['Esc'], label: 'Cancel selection or text' },
         { keys: ['⌫'], label: 'Clear selected pixels' },
         { keys: [alt, 'click'], label: 'Pick color with any paint tool' },
       ],
