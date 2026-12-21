@@ -110,6 +110,19 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+/**
+ * Controls that handle Space/Enter themselves. The global canvas shortcuts must not
+ * swallow their native activation (buttons, links, form fields, ARIA widgets).
+ */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'button, a[href], input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="radio"], [role="tab"], [role="slider"], [role="switch"], [role="checkbox"], [role="link"], [role="menuitem"]'
+    )
+  );
+}
+
 function runEditableMenuAction(action: string, target: Element | null) {
   if (action === 'select-all') {
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
@@ -614,13 +627,17 @@ export default function Page() {
 
     if (event.altKey) return;
 
+    const interactive = isInteractiveTarget(event.target);
+
     if (event.code === 'Space') {
+      if (interactive) return;
       event.preventDefault();
       if (!event.repeat) engine?.setSpaceHeld(true);
       return;
     }
 
     if (key === 'enter') {
+      if (interactive) return;
       if (engine?.hasSelection()) {
         event.preventDefault();
         applySelection();
@@ -658,7 +675,12 @@ export default function Page() {
   function handleKeyUp(event: KeyboardEvent) {
     if (event.code === 'Space') {
       engine?.setSpaceHeld(false);
-      if (!dialog() && !confirmRequest() && !isEditableTarget(event.target)) {
+      if (
+        !dialog() &&
+        !confirmRequest() &&
+        !isEditableTarget(event.target) &&
+        !isInteractiveTarget(event.target)
+      ) {
         event.preventDefault();
       }
     }
@@ -817,14 +839,14 @@ export default function Page() {
       onDrop={handleDrop}
     >
       <header class="topbar" aria-label="Document and actions">
-        <div class="brand" aria-label="Paint for Mac">
+        <div class="brand">
           <span class="brand-mark" aria-hidden="true">
             <Icon name="brush" size={17} strokeWidth={2} />
           </span>
-          <span class="brand-text">
+          <h1 class="brand-text">
             <span class="brand-name">Paint</span>
             <span class="brand-sub">for Mac</span>
-          </span>
+          </h1>
         </div>
 
         <span class="topbar-divider" aria-hidden="true" />

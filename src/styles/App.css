@@ -186,6 +186,8 @@ kbd {
   display: flex;
   align-items: baseline;
   gap: 5px;
+  margin: 0;
+  font-weight: inherit;
   white-space: nowrap;
 }
 
