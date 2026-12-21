@@ -8,6 +8,7 @@ It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, a curated
 
 - **Paint tools** — Pencil, Brush, and Eraser with per-tool sizes (1–96 px), live circular cursor preview, size preview card, and optional transparent backgrounds.
 - **Shapes** — Line (Shift snaps to 45°), Rectangle, and Ellipse with Outline / Filled styles (Shift draws squares and circles). Live previews while dragging.
+- **Text** — Click the canvas with the Text tool (`T`) to type multiline text inline. Pick Sans / Serif / Mono, a size from 10–120 px, and Bold / Italic in the inspector. Text previews live in the current color, works on white or transparent canvases, commits as one undo step with `⌘Enter`, clicking away, or switching tools, and cancels with `Esc`.
 - **Flood fill** — Bucket fill with adjustable tolerance for anti-aliased edges.
 - **Eyedropper** — Pick any painted pixel, or Alt-click from any paint tool without switching.
 - **Selection** — Rectangular marquee; drag inside to move pixels, apply with Enter, cancel with Esc, clear with Delete/Backspace, Select All, Cut and Copy. The inspector shows contextual selection actions.
@@ -27,10 +28,12 @@ On macOS use `⌘`; on Windows/Linux use `Ctrl`.
 | Action | Shortcut |
 | --- | --- |
 | Select / Pan / Pencil / Brush / Eraser | `V` / `H` / `P` / `B` / `E` |
-| Line / Rectangle / Ellipse / Fill / Eyedropper | `L` / `R` / `O` / `G` / `I` |
+| Line / Rectangle / Ellipse / Fill / Eyedropper / Text | `L` / `R` / `O` / `G` / `I` / `T` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` (or `⌘Y`) |
 | Copy image or selection / Cut selection / Paste image | `⌘C` / `⌘X` / `⌘V` |
 | Select all / Apply selection / Cancel selection | `⌘A` / `Enter` / `Esc` |
+| Commit text / Cancel text | `⌘Enter` / `Esc` (or click away) |
+| New line while typing text | `Enter` |
 | Clear selected pixels | `Delete` or `Backspace` |
 | New canvas / Open image / Export PNG | `⌘N` / `⌘O` / `⌘S` |
 | Zoom in / Zoom out / Fit / 100% | `⌘+` / `⌘−` / `⌘0` / `⌘1` |
@@ -71,14 +74,14 @@ The Tauri window is titled **Paint for Mac** (`1220 × 820`, minimum `960 × 640
 ```text
 src/
   lib/
-    paint.ts         Pure helpers: colors, validation, shape constraints, resize placement, flood fill
+    paint.ts         Pure helpers: colors, validation, shape constraints, text layout, resize placement, flood fill
     history.ts       Byte-budgeted undo/redo snapshot stack
-    engine.ts        Canvas 2D engine: rendering, tools, selection, zoom/pan, image I/O
+    engine.ts        Canvas 2D engine: rendering, tools, text preview/commit, selection, zoom/pan, image I/O
     tools.ts         Tool metadata, palette, defaults
     io.ts            Clipboard, download, Tauri save bridge, platform helpers
     prefs.ts         Local preference persistence (color and recent swatches)
-    paint.test.ts    Unit tests for pure logic (33 tests)
-  components/        Tool rail, color panel, tool options, canvas/resize dialog, shortcuts, confirm
+    *.test.ts        Unit tests for pure logic, tools, prefs, I/O, and the engine (fake-canvas harness)
+  components/        Tool rail, color panel, tool options (including text font/size/style), canvas/resize dialog, shortcuts, confirm
   pages/index/       Paint studio page and Vike wiring
   pages/_error/      Friendly 404/error page
   styles/App.css     Design tokens and all component styling
@@ -96,6 +99,7 @@ public/favicon.svg   App favicon
 ## Known limitations
 
 - Selection is rectangular and moves pixels directly on the single bitmap layer (leaving the document background behind, as in classic Paint). There are no layers or free-form/lasso selections.
+- Text is rasterized onto the canvas when committed, as one undoable edit. One text box is active at a time, lines do not auto-wrap (press `Enter`), and committed text cannot be re-edited in place — undo removes the commit and you can type it again. Font choices use system stacks (Sans, Serif, Mono), so exact glyphs vary slightly by platform.
 - Touch pinch-zoom is not implemented; zoom at pointer uses trackpad pinch/`⌘` + scroll, and desktop scroll pans.
 - Browser clipboard *reading* requires a secure context and user permission. Where it is blocked, use the native paste shortcut (`⌘V` / `Ctrl+V`) or Paste image via keyboard, which reads the image from the paste event.
 - Native browser shortcuts like `⌘N` can be reserved by the browser; use the New canvas button there. In the Tauri app the shortcut is handled directly.
