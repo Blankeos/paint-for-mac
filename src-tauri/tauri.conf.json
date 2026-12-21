@@ -32,6 +32,10 @@
         "renameFile": false,
         "exists": false,
         "scope": []
+      },
+      "window": {
+        "all": false,
+        "setTitle": true
       }
     },
     "windows": [

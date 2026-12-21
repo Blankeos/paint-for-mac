@@ -84,6 +84,38 @@ export async function readImageFromClipboard(): Promise<Blob | null> {
   return null;
 }
 
+export function documentTitleFor(docName: string, dirty: boolean): string {
+  const name = docName.trim() || 'Untitled';
+  return dirty ? `● ${name} — Paint for Mac` : `${name} — Paint for Mac`;
+}
+
+let queuedWindowTitle: string | null = null;
+let syncingWindowTitle = false;
+
+/**
+ * Mirrors the document title onto the native Tauri window. Calls are coalesced so rapid state
+ * changes only send the latest title, and a missing/unpermitted window bridge is ignored.
+ */
+export async function setNativeWindowTitle(title: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  queuedWindowTitle = title;
+  if (syncingWindowTitle) return;
+  syncingWindowTitle = true;
+  try {
+    const { getCurrent } = await import('@tauri-apps/api/window');
+    const appWindow = getCurrent();
+    while (queuedWindowTitle !== null) {
+      const next = queuedWindowTitle;
+      queuedWindowTitle = null;
+      await appWindow.setTitle(next);
+    }
+  } catch {
+    queuedWindowTitle = null;
+  } finally {
+    syncingWindowTitle = false;
+  }
+}
+
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'] as const;
 
 const IMAGE_MIME_TYPES: Record<string, string> = {

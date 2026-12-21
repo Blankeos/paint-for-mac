@@ -8,6 +8,7 @@ import { ToolRail } from '@/components/tool-rail';
 import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
+  documentTitleFor,
   imageFileFromClipboard,
   isImageFile,
   isMacPlatform,
@@ -15,6 +16,7 @@ import {
   pickImageWithTauri,
   readImageFromClipboard,
   savePngBlob,
+  setNativeWindowTitle,
 } from '@/lib/io';
 import {
   formatBytes,
@@ -550,9 +552,9 @@ export default function Page() {
   createEffect(() => {
     if (typeof document === 'undefined') return;
     const snapshot = state();
-    document.title = snapshot.dirty
-      ? `${snapshot.docName} • Paint for Mac`
-      : `${snapshot.docName} — Paint for Mac`;
+    const title = documentTitleFor(snapshot.docName, snapshot.dirty);
+    document.title = title;
+    void setNativeWindowTitle(title);
   });
 
   onMount(() => {

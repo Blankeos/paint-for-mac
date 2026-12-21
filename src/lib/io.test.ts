@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import {
   IMAGE_EXTENSIONS,
+  documentTitleFor,
   fileNameFromPath,
   imageExtension,
   imageFileFromClipboard,
@@ -11,9 +12,12 @@ import {
   isTauriRuntime,
   pickImageWithTauri,
   readImageFileWithTauri,
+  setNativeWindowTitle,
 } from './io';
 
 const calls: { open: unknown[]; read: string[] } = { open: [], read: [] };
+const windowTitles: string[] = [];
+let titleError: Error | null = null;
 let openResult: string | string[] | null = null;
 let openError: Error | null = null;
 let readResult: Uint8Array = new Uint8Array([137, 80, 78, 71]);
@@ -33,6 +37,15 @@ mock.module('@tauri-apps/api/fs', () => ({
     if (readError) throw readError;
     return readResult;
   },
+}));
+
+mock.module('@tauri-apps/api/window', () => ({
+  getCurrent: () => ({
+    setTitle: async (title: string) => {
+      if (titleError) throw titleError;
+      windowTitles.push(title);
+    },
+  }),
 }));
 
 function resetCalls() {
@@ -222,5 +235,52 @@ describe('pickImageWithTauri', () => {
     openResult = '/tmp/blocked.png';
     readError = new Error('path not allowed');
     await expect(pickImageWithTauri()).rejects.toThrow('path not allowed');
+  });
+});
+
+describe('document title sync', () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  function setWindow(value: unknown) {
+    Object.defineProperty(globalThis, 'window', { value, configurable: true, writable: true });
+  }
+
+  afterEach(() => {
+    windowTitles.length = 0;
+    titleError = null;
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete (globalThis as unknown as { window?: unknown }).window;
+  });
+
+  test('formats clean and dirty titles', () => {
+    expect(documentTitleFor('Untitled', false)).toBe('Untitled — Paint for Mac');
+    expect(documentTitleFor('Untitled', true)).toBe('● Untitled — Paint for Mac');
+    expect(documentTitleFor('  study  ', true)).toBe('● study — Paint for Mac');
+    expect(documentTitleFor('', false)).toBe('Untitled — Paint for Mac');
+  });
+
+  test('sends only the latest title to the native window', async () => {
+    setWindow({ __TAURI__: {} });
+    const first = setNativeWindowTitle('● A — Paint for Mac');
+    const second = setNativeWindowTitle('● B — Paint for Mac');
+    await Promise.all([first, second]);
+    expect(windowTitles).toEqual(['● B — Paint for Mac']);
+
+    await setNativeWindowTitle('B — Paint for Mac');
+    expect(windowTitles).toEqual(['● B — Paint for Mac', 'B — Paint for Mac']);
+  });
+
+  test('does nothing outside Tauri and swallows bridge failures', async () => {
+    delete (globalThis as unknown as { window?: unknown }).window;
+    await setNativeWindowTitle('Ignored');
+    expect(windowTitles).toEqual([]);
+
+    setWindow({ __TAURI__: {} });
+    titleError = new Error('window not allowed');
+    await expect(setNativeWindowTitle('● A — Paint for Mac')).resolves.toBeUndefined();
+
+    titleError = null;
+    await setNativeWindowTitle('A — Paint for Mac');
+    expect(windowTitles).toEqual(['A — Paint for Mac']);
   });
 });
