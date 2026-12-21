@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import {
   IMAGE_EXTENSIONS,
+  copyPngToClipboard,
   documentTitleFor,
+  ensurePngExtension,
   fileNameFromPath,
   imageExtension,
   imageFileFromClipboard,
@@ -12,22 +14,37 @@ import {
   isTauriRuntime,
   pickImageWithTauri,
   readImageFileWithTauri,
+  readImageFromClipboard,
+  savePngBlob,
   setNativeWindowTitle,
 } from './io';
 
-const calls: { open: unknown[]; read: string[] } = { open: [], read: [] };
+const calls: {
+  open: unknown[];
+  read: string[];
+  save: unknown[];
+  write: { path: string; bytes: Uint8Array }[];
+} = { open: [], read: [], save: [], write: [] };
 const windowTitles: string[] = [];
 let titleError: Error | null = null;
 let openResult: string | string[] | null = null;
 let openError: Error | null = null;
 let readResult: Uint8Array = new Uint8Array([137, 80, 78, 71]);
 let readError: Error | null = null;
+let saveResult: string | null = null;
+let saveError: Error | null = null;
+let writeError: Error | null = null;
 
 mock.module('@tauri-apps/api/dialog', () => ({
   open: async (options: unknown) => {
     calls.open.push(options);
     if (openError) throw openError;
     return openResult;
+  },
+  save: async (options: unknown) => {
+    calls.save.push(options);
+    if (saveError) throw saveError;
+    return saveResult;
   },
 }));
 
@@ -36,6 +53,10 @@ mock.module('@tauri-apps/api/fs', () => ({
     calls.read.push(path);
     if (readError) throw readError;
     return readResult;
+  },
+  writeBinaryFile: async (path: string, bytes: Uint8Array) => {
+    if (writeError) throw writeError;
+    calls.write.push({ path, bytes: Uint8Array.from(bytes) });
   },
 }));
 
@@ -51,10 +72,15 @@ mock.module('@tauri-apps/api/window', () => ({
 function resetCalls() {
   calls.open.length = 0;
   calls.read.length = 0;
+  calls.save.length = 0;
+  calls.write.length = 0;
   openResult = null;
   openError = null;
   readResult = new Uint8Array([137, 80, 78, 71]);
   readError = null;
+  saveResult = null;
+  saveError = null;
+  writeError = null;
 }
 
 afterEach(() => {
@@ -282,5 +308,232 @@ describe('document title sync', () => {
     titleError = null;
     await setNativeWindowTitle('A — Paint for Mac');
     expect(windowTitles).toEqual(['A — Paint for Mac']);
+  });
+});
+
+describe('savePngBlob and native export', () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const originalSetTimeout = globalThis.setTimeout;
+  const downloads: string[] = [];
+
+  function setWindow(value: unknown) {
+    Object.defineProperty(globalThis, 'window', { value, configurable: true, writable: true });
+  }
+
+  function stubDownloads() {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: () => ({
+          style: {} as Record<string, string>,
+          download: '',
+          rel: '',
+          href: '',
+          click(this: { download: string }) {
+            downloads.push(this.download);
+          },
+          remove() {},
+        }),
+        body: { appendChild() {} },
+      },
+    });
+    URL.createObjectURL = () => 'blob:test';
+    URL.revokeObjectURL = () => {};
+    globalThis.setTimeout = ((callback: () => void) => {
+      callback();
+      return 0;
+    }) as unknown as typeof setTimeout;
+  }
+
+  beforeEach(() => {
+    downloads.length = 0;
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'document', originalDocument ?? { value: undefined, configurable: true });
+    if (!originalDocument) delete (globalThis as unknown as { document?: unknown }).document;
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete (globalThis as unknown as { window?: unknown }).window;
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+
+  test('ensurePngExtension appends only when needed', () => {
+    expect(ensurePngExtension('/tmp/art')).toBe('/tmp/art.png');
+    expect(ensurePngExtension('/tmp/art.PNG')).toBe('/tmp/art.PNG');
+    expect(ensurePngExtension('/tmp/art.png')).toBe('/tmp/art.png');
+    expect(ensurePngExtension(' /tmp/art ')).toBe('/tmp/art.png');
+    expect(ensurePngExtension('my.art.jpg')).toBe('my.art.jpg.png');
+    expect(ensurePngExtension('')).toBe('');
+  });
+
+  test('writes the PNG through the native bridge and appends a missing extension', async () => {
+    setWindow({ __TAURI__: {} });
+    stubDownloads();
+    saveResult = '/Users/carlo/Desktop/study';
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+
+    const result = await savePngBlob(blob, 'Untitled.png');
+    expect(result).toEqual({ saved: true, method: 'tauri', path: '/Users/carlo/Desktop/study.png' });
+    expect(calls.save).toHaveLength(1);
+    expect(calls.save[0]).toMatchObject({
+      title: 'Export PNG',
+      defaultPath: 'Untitled.png',
+      filters: [{ name: 'PNG image', extensions: ['png'] }],
+    });
+    expect(calls.write).toHaveLength(1);
+    expect(calls.write[0].path).toBe('/Users/carlo/Desktop/study.png');
+    expect(Array.from(calls.write[0].bytes)).toEqual([1, 2, 3]);
+    expect(downloads).toEqual([]);
+  });
+
+  test('keeps an existing .png extension regardless of case', async () => {
+    setWindow({ __TAURI__: {} });
+    saveResult = '/tmp/Already.PNG';
+    const result = await savePngBlob(new Blob(['x']), 'x.png');
+    expect(result.path).toBe('/tmp/Already.PNG');
+    expect(calls.write[0].path).toBe('/tmp/Already.PNG');
+  });
+
+  test('reports a cancelled dialog without writing or downloading', async () => {
+    setWindow({ __TAURI__: {} });
+    stubDownloads();
+    saveResult = null;
+    const result = await savePngBlob(new Blob(['x']), 'x.png');
+    expect(result).toEqual({ saved: false, method: 'cancelled' });
+    expect(calls.write).toHaveLength(0);
+    expect(downloads).toEqual([]);
+  });
+
+  test('falls back to a browser download when the save dialog bridge fails', async () => {
+    setWindow({ __TAURI__: {} });
+    stubDownloads();
+    saveError = new Error('dialog bridge unavailable');
+    const result = await savePngBlob(new Blob(['x']), 'sketch.png');
+    expect(result).toEqual({
+      saved: true,
+      method: 'download',
+      fallbackReason: 'dialog bridge unavailable',
+    });
+    expect(calls.write).toHaveLength(0);
+    expect(downloads).toEqual(['sketch.png']);
+  });
+
+  test('falls back to a browser download when writing the file fails', async () => {
+    setWindow({ __TAURI__: {} });
+    stubDownloads();
+    saveResult = '/protected/sketch';
+    writeError = new Error('path is not allowed by the scope');
+    const result = await savePngBlob(new Blob(['x']), 'sketch.png');
+    expect(result).toEqual({
+      saved: true,
+      method: 'download',
+      fallbackReason: 'path is not allowed by the scope',
+    });
+    expect(downloads).toEqual(['sketch.png']);
+  });
+
+  test('downloads directly in the browser without touching the Tauri bridge', async () => {
+    stubDownloads();
+    const result = await savePngBlob(new Blob(['x']), 'sketch.png');
+    expect(result).toEqual({ saved: true, method: 'download' });
+    expect(calls.save).toHaveLength(0);
+    expect(calls.write).toHaveLength(0);
+    expect(downloads).toEqual(['sketch.png']);
+  });
+});
+
+describe('clipboard helpers', () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalClipboardItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+
+  function setNavigator(value: unknown) {
+    Object.defineProperty(globalThis, 'navigator', { value, configurable: true, writable: true });
+  }
+
+  function setClipboardItem(value: unknown) {
+    if (value === undefined) {
+      delete (globalThis as unknown as { ClipboardItem?: unknown }).ClipboardItem;
+    } else {
+      Object.defineProperty(globalThis, 'ClipboardItem', {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
+  afterEach(() => {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete (globalThis as unknown as { navigator?: unknown }).navigator;
+    if (originalClipboardItem) {
+      Object.defineProperty(globalThis, 'ClipboardItem', originalClipboardItem);
+    } else {
+      delete (globalThis as unknown as { ClipboardItem?: unknown }).ClipboardItem;
+    }
+  });
+
+  test('copyPngToClipboard writes the blob as image/png', async () => {
+    const written: Record<string, Blob>[] = [];
+    class FakeClipboardItem {
+      items: Record<string, Blob>;
+      constructor(items: Record<string, Blob>) {
+        this.items = items;
+      }
+    }
+    setClipboardItem(FakeClipboardItem);
+    setNavigator({
+      clipboard: {
+        write: async (items: FakeClipboardItem[]) => {
+          written.push(items[0].items);
+        },
+      },
+    });
+    const blob = new Blob(['png'], { type: 'image/png' });
+    await copyPngToClipboard(blob);
+    expect(written).toHaveLength(1);
+    expect(written[0]['image/png']).toBe(blob);
+  });
+
+  test('copyPngToClipboard fails clearly when clipboard writing is unavailable', async () => {
+    setClipboardItem(undefined);
+    setNavigator({ clipboard: {} });
+    await expect(copyPngToClipboard(new Blob(['x']))).rejects.toThrow('not supported');
+    setNavigator(undefined);
+    await expect(copyPngToClipboard(new Blob(['x']))).rejects.toThrow('not supported');
+  });
+
+  test('readImageFromClipboard returns the first image type it finds', async () => {
+    const png = new Blob(['png'], { type: 'image/png' });
+    setNavigator({
+      clipboard: {
+        read: async () => [
+          { types: ['text/plain'], getType: async () => new Blob(['text']) },
+          { types: ['text/plain', 'image/png'], getType: async (type: string) => (type === 'image/png' ? png : new Blob(['text'])) },
+        ],
+      },
+    });
+    expect(await readImageFromClipboard()).toBe(png);
+  });
+
+  test('readImageFromClipboard returns null when the clipboard has no image', async () => {
+    setNavigator({
+      clipboard: {
+        read: async () => [{ types: ['text/plain'], getType: async () => new Blob(['text']) }],
+      },
+    });
+    expect(await readImageFromClipboard()).toBeNull();
+  });
+
+  test('readImageFromClipboard fails clearly when clipboard reading is unavailable', async () => {
+    setNavigator({ clipboard: {} });
+    await expect(readImageFromClipboard()).rejects.toThrow('not supported');
+    setNavigator(undefined);
+    await expect(readImageFromClipboard()).rejects.toThrow('not supported');
   });
 });

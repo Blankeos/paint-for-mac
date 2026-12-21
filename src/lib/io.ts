@@ -29,6 +29,13 @@ export type SaveResult = {
   fallbackReason?: string;
 };
 
+/** Appends `.png` unless the chosen path already ends with it (case-insensitive). */
+export function ensurePngExtension(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) return trimmed;
+  return /\.png$/i.test(trimmed) ? trimmed : `${trimmed}.png`;
+}
+
 /**
  * Saves a PNG. In the packaged Tauri app this opens a native save dialog and writes the file;
  * in a browser it triggers a normal file download.
@@ -46,7 +53,7 @@ export async function savePngBlob(blob: Blob, filename: string): Promise<SaveRes
         filters: [{ name: 'PNG image', extensions: ['png'] }],
       });
       if (!path) return { saved: false, method: 'cancelled' };
-      const finalPath = /\.png$/i.test(path) ? path : `${path}.png`;
+      const finalPath = ensurePngExtension(path);
       const bytes = new Uint8Array(await blob.arrayBuffer());
       await writeBinaryFile(finalPath, bytes);
       return { saved: true, method: 'tauri', path: finalPath };
@@ -66,14 +73,18 @@ export async function savePngBlob(blob: Blob, filename: string): Promise<SaveRes
 }
 
 export async function copyPngToClipboard(blob: Blob): Promise<void> {
-  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof ClipboardItem === 'undefined' ||
+    !navigator.clipboard?.write
+  ) {
     throw new Error('Image clipboard writing is not supported in this browser');
   }
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 }
 
 export async function readImageFromClipboard(): Promise<Blob | null> {
-  if (!navigator.clipboard?.read) {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.read) {
     throw new Error('Image clipboard reading is not supported in this browser');
   }
   const items = await navigator.clipboard.read();

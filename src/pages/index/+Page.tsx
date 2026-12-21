@@ -9,6 +9,7 @@ import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
   documentTitleFor,
+  fileNameFromPath,
   imageFileFromClipboard,
   isImageFile,
   isMacPlatform,
@@ -389,11 +390,18 @@ export default function Page() {
       const blob = await engine.exportBlob();
       const filename = `${safeFileName(state().docName)}.png`;
       const result = await savePngBlob(blob, filename);
-      if (!result.saved) return;
-      showToast(
-        result.method === 'tauri' ? `Saved ${filename}.` : `Downloaded ${filename}.`,
-        'success'
-      );
+      if (!result.saved) {
+        showToast('Export cancelled — nothing was saved.', 'info');
+        return;
+      }
+      const savedName = result.path ? fileNameFromPath(result.path) : filename;
+      if (result.method === 'tauri') {
+        showToast(`Saved ${savedName} to disk.`, 'success');
+      } else if (result.fallbackReason) {
+        showToast(`Native save unavailable — downloaded ${savedName} instead.`, 'info');
+      } else {
+        showToast(`Downloaded ${savedName}.`, 'success');
+      }
     } catch {
       showToast('Export failed. Please try again.', 'error');
     }
