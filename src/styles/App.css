@@ -515,6 +515,14 @@ button:focus-visible > .tooltip-right {
   border-right: 1px solid var(--line);
 }
 
+.rail-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+}
+
 .rail-group {
   display: flex;
   flex-direction: column;
@@ -2272,9 +2280,12 @@ html.dialog-open body {
   }
 
   .rail {
-    gap: 5px;
     padding-top: 8px;
     padding-bottom: 8px;
+  }
+
+  .rail-tools {
+    gap: 5px;
   }
 
   .rail-group {

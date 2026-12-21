@@ -23,7 +23,7 @@ type ToolRailProps = {
 };
 
 export function ToolRail(props: ToolRailProps) {
-  let railRef: HTMLElement | undefined;
+  let railRef: HTMLDivElement | undefined;
 
   const buttons = () => Array.from(railRef?.querySelectorAll<HTMLButtonElement>('.tool-btn') ?? []);
 
@@ -53,44 +53,46 @@ export function ToolRail(props: ToolRailProps) {
   };
 
   return (
-    <aside
-      ref={railRef}
-      class="rail"
-      role="toolbar"
-      aria-orientation="vertical"
-      aria-label="Tools"
-      onKeyDown={onKeyDown}
-      onKeyUp={containActivationKey}
-    >
-      <For each={TOOL_GROUPS}>
-        {(group) => (
-          <div class="rail-group" role="group" aria-label={group.label}>
-            <For each={group.tools}>
-              {(tool) => {
-                const active = () => props.tool === tool.id;
-                return (
-                  <button
-                    type="button"
-                    class="tool-btn"
-                    classList={{ active: active() }}
-                    data-tool={tool.id}
-                    aria-label={`${tool.label} (${tool.shortcut})`}
-                    aria-pressed={active()}
-                    tabindex={active() ? 0 : -1}
-                    onClick={() => props.onSelect(tool.id)}
-                  >
-                    <Icon name={TOOL_ICON[tool.id]} size={20} />
-                    <span class="tooltip tooltip-right" aria-hidden="true">
-                      <span>{tool.label}</span>
-                      <kbd>{tool.shortcut}</kbd>
-                    </span>
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-        )}
-      </For>
+    <aside class="rail" aria-label="Tool palette">
+      <div
+        ref={railRef}
+        class="rail-tools"
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label="Tools"
+        onKeyDown={onKeyDown}
+        onKeyUp={containActivationKey}
+      >
+        <For each={TOOL_GROUPS}>
+          {(group) => (
+            <div class="rail-group" role="group" aria-label={group.label}>
+              <For each={group.tools}>
+                {(tool) => {
+                  const active = () => props.tool === tool.id;
+                  return (
+                    <button
+                      type="button"
+                      class="tool-btn"
+                      classList={{ active: active() }}
+                      data-tool={tool.id}
+                      aria-label={`${tool.label} (${tool.shortcut})`}
+                      aria-pressed={active()}
+                      tabindex={active() ? 0 : -1}
+                      onClick={() => props.onSelect(tool.id)}
+                    >
+                      <Icon name={TOOL_ICON[tool.id]} size={20} />
+                      <span class="tooltip tooltip-right" aria-hidden="true">
+                        <span>{tool.label}</span>
+                        <kbd>{tool.shortcut}</kbd>
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          )}
+        </For>
+      </div>
     </aside>
   );
 }
