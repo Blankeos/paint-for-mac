@@ -4,7 +4,7 @@ A focused classic Paint studio for your desktop. Paint for Mac is built with **S
 
 It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, the classic Paint palette, and no setup dialogs in the way.
 
-![Paint for Mac showing the Windows 11 Paint ribbon, color palette, canvas and Layers panel](docs/screenshot.png)
+![Paint for Mac showing the Windows 11 Paint ribbon with Fluent icons, color palette, canvas and Layers panel](docs/screenshot.png)
 
 ## Features
 
@@ -143,3 +143,7 @@ The Rust side is checked with `cargo check --manifest-path src-tauri/Cargo.toml`
 ## License
 
 MIT
+
+### Icons
+
+Toolbar, ribbon, dialog, status-bar and Layers icons are **Microsoft Fluent UI System Icons** (24px regular), MIT licensed, bundled locally from an Iconify snapshot in `src/components/fluent-icons.ts`. Regenerate with `bun scripts/fetch-fluent-icons.mjs`. Right-click / transform-ready icons (`rotate-cw`, `rotate-ccw`, `flip-horizontal`, `flip-vertical`, `crop`, `move`) come from the same Fluent 24px regular family.

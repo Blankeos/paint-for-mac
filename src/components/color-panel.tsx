@@ -155,7 +155,7 @@ export function ColorPanel(props: ColorPanelProps) {
                 }}
               >
                 <Show when={primary()}>
-                  <Icon name="check" size={12} strokeWidth={2.6} class="swatch-check" />
+                  <Icon name="check" size={12} class="swatch-check" />
                 </Show>
               </button>
             );

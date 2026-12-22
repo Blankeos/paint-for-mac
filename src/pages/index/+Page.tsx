@@ -1043,7 +1043,7 @@ export default function Page() {
         <div class="win-titlebar">
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">
-              <Icon name="brush" size={15} strokeWidth={2} />
+              <Icon name="brush" size={15} />
             </span>
             <h1 class="brand-text">
               <span class="brand-name">{state().docName}</span>

@@ -88,7 +88,7 @@ export function PaintRibbon(props: Props) {
               aria-label="Cut selection"
               onClick={props.onCut}
             >
-              <span class="cut-icon" aria-hidden="true">✂</span>
+              <Icon name="cut" size={16} />
             </button>
           </div>
         </div>

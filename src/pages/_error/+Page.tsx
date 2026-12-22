@@ -9,7 +9,7 @@ export default function Page() {
       <div class="error-card">
         <div class="error-brand">
           <span class="brand-mark" aria-hidden="true">
-            <Icon name="brush" size={18} strokeWidth={2} />
+            <Icon name="brush" size={18} />
           </span>
           <span class="error-brand-name">Paint for Mac</span>
         </div>
