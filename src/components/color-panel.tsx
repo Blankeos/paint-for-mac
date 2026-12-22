@@ -1,13 +1,16 @@
 import { Icon } from '@/components/icon';
 import { containActivationKey } from '@/components/keyboard';
-import { isLightColor, normalizeHex } from '@/lib/paint';
+import { normalizeHex } from '@/lib/paint';
 import { PALETTE, paletteNameFor } from '@/lib/tools';
 import { For, Show, createEffect, createSignal } from 'solid-js';
 
 type ColorPanelProps = {
   color: string;
+  secondary: string;
   recent: string[];
   onPick: (hex: string) => void;
+  onSecondaryPick: (hex: string) => void;
+  onSwap: () => void;
 };
 
 export function ColorPanel(props: ColorPanelProps) {
@@ -19,12 +22,12 @@ export function ColorPanel(props: ColorPanelProps) {
     setError(null);
   });
 
-  const colorName = () => paletteNameFor(props.color) ?? 'Custom color';
+  const colorName = () => paletteNameFor(props.color) ?? 'Custom';
 
   function commitDraft() {
     const normalized = normalizeHex(draft());
     if (!normalized) {
-      setError('Enter a hex color like D9532B.');
+      setError('Enter a hex color like 0067C0.');
       return false;
     }
     setError(null);
@@ -40,7 +43,7 @@ export function ColorPanel(props: ColorPanelProps) {
 
   return (
     <section
-      class="panel-section"
+      class="panel-section color-panel"
       aria-labelledby="color-heading"
       onKeyDown={containActivationKey}
       onKeyUp={containActivationKey}
@@ -53,24 +56,45 @@ export function ColorPanel(props: ColorPanelProps) {
       </div>
 
       <div class="color-current">
-        <label
-          class="current-swatch"
-          style={{ 'background-color': props.color }}
-          title="Open the system color picker"
-        >
-          <input
-            class="native-color-input"
-            type="color"
-            value={props.color}
-            aria-label="Open system color picker"
-            onInput={(event) => props.onPick(event.currentTarget.value)}
-          />
-          <Icon
-            name="eyedropper"
-            size={18}
-            class={isLightColor(props.color) ? 'swatch-icon dark' : 'swatch-icon'}
-          />
-        </label>
+        <div class="paint-dual">
+          <label
+            class="dual-swatch secondary"
+            style={{ 'background-color': props.secondary }}
+            title={`Color 2: ${props.secondary.toUpperCase()} — right-click a swatch or right-drag on the canvas`}
+          >
+            <input
+              class="native-color-input"
+              type="color"
+              value={props.secondary}
+              aria-label="Color 2 (secondary color)"
+              onInput={(event) => props.onSecondaryPick(event.currentTarget.value)}
+            />
+            <span class="sr-only">Color 2</span>
+          </label>
+          <label
+            class="dual-swatch primary"
+            style={{ 'background-color': props.color }}
+            title={`Color 1: ${props.color.toUpperCase()} — left-click a swatch or draw with it`}
+          >
+            <input
+              class="native-color-input"
+              type="color"
+              value={props.color}
+              aria-label="Color 1 (primary color)"
+              onInput={(event) => props.onPick(event.currentTarget.value)}
+            />
+            <span class="sr-only">Color 1</span>
+          </label>
+          <button
+            type="button"
+            class="swap-colors"
+            title="Swap Color 1 and Color 2 (X)"
+            aria-label="Swap primary and secondary colors"
+            onClick={props.onSwap}
+          >
+            <Icon name="swap" size={15} />
+          </button>
+        </div>
         <div class="hex-field" classList={{ invalid: Boolean(error()) }}>
           <span class="hex-hash" aria-hidden="true">
             #
@@ -84,7 +108,7 @@ export function ColorPanel(props: ColorPanelProps) {
             spellcheck={false}
             maxlength="6"
             value={draft()}
-            aria-label="Hex color"
+            aria-label="Color 1 hex value"
             aria-invalid={error() ? 'true' : 'false'}
             aria-describedby={error() ? 'color-hex-error' : undefined}
             onInput={(event) => onDraftInput(event.currentTarget.value)}
@@ -110,28 +134,28 @@ export function ColorPanel(props: ColorPanelProps) {
         </p>
       </Show>
 
-      <div class="swatch-grid" role="group" aria-label="Color palette">
+      <div class="swatch-grid" role="group" aria-label="Paint color palette">
         <For each={PALETTE}>
           {(swatch) => {
-            const selected = () => props.color === swatch.hex;
+            const primary = () => props.color.toLowerCase() === swatch.hex.toLowerCase();
+            const secondary = () => props.secondary.toLowerCase() === swatch.hex.toLowerCase();
             return (
               <button
                 type="button"
                 class="swatch"
-                classList={{ selected: selected() }}
+                classList={{ selected: primary(), 'secondary-selected': secondary() }}
                 style={{ 'background-color': swatch.hex }}
                 aria-label={`${swatch.name} ${swatch.hex.toUpperCase()}`}
-                aria-pressed={selected()}
-                title={`${swatch.name} · ${swatch.hex.toUpperCase()}`}
+                aria-pressed={primary()}
+                title={`${swatch.name} · ${swatch.hex.toUpperCase()} — click for Color 1, right-click for Color 2`}
                 onClick={() => props.onPick(swatch.hex)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  props.onSecondaryPick(swatch.hex);
+                }}
               >
-                <Show when={selected()}>
-                  <Icon
-                    name="check"
-                    size={13}
-                    strokeWidth={2.6}
-                    class={isLightColor(swatch.hex) ? 'swatch-check dark' : 'swatch-check'}
-                  />
+                <Show when={primary()}>
+                  <Icon name="check" size={12} strokeWidth={2.6} class="swatch-check" />
                 </Show>
               </button>
             );
@@ -148,12 +172,19 @@ export function ColorPanel(props: ColorPanelProps) {
                 <button
                   type="button"
                   class="swatch swatch-small"
-                  classList={{ selected: props.color === hex }}
+                  classList={{
+                    selected: props.color === hex,
+                    'secondary-selected': props.secondary === hex,
+                  }}
                   style={{ 'background-color': hex }}
                   aria-label={`Recent color ${hex.toUpperCase()}`}
                   aria-pressed={props.color === hex}
-                  title={hex.toUpperCase()}
+                  title={`${hex.toUpperCase()} — right-click for Color 2`}
                   onClick={() => props.onPick(hex)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    props.onSecondaryPick(hex);
+                  }}
                 />
               )}
             </For>

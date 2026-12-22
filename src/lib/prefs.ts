@@ -2,7 +2,9 @@ import { normalizeHex } from './paint';
 
 export type PaintPrefs = {
   color?: string;
+  secondary?: string;
   recent?: string[];
+  theme?: 'light' | 'dark';
 };
 
 export const MAX_RECENT_COLORS = 6;
@@ -20,6 +22,15 @@ export function sanitizePrefs(input: unknown): PaintPrefs {
   if (typeof record.color === 'string') {
     const color = normalizeHex(record.color);
     if (color) result.color = color;
+  }
+
+  if (typeof record.secondary === 'string') {
+    const secondary = normalizeHex(record.secondary);
+    if (secondary) result.secondary = secondary;
+  }
+
+  if (record.theme === 'light' || record.theme === 'dark') {
+    result.theme = record.theme;
   }
 
   if (Array.isArray(record.recent)) {

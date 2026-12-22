@@ -34,10 +34,12 @@ import {
   type ToolId,
 } from '@/lib/paint';
 import { loadPrefs, savePrefs } from '@/lib/prefs';
-import { DEFAULT_COLOR, DEFAULT_FILL_TOLERANCE, DEFAULT_SIZES, TOOL_BY_ID } from '@/lib/tools';
+import { DEFAULT_COLOR, DEFAULT_FILL_TOLERANCE, DEFAULT_SIZES, TOOL_BY_ID, toolSupportsSize } from '@/lib/tools';
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 
 type DialogKind = 'new' | 'resize' | 'shortcuts' | null;
+type Theme = 'light' | 'dark';
+const DEFAULT_SECONDARY_COLOR = '#ffffff';
 
 type ToastState = { id: number; message: string; tone: ToastTone };
 
@@ -162,7 +164,9 @@ export default function Page() {
   const [tool, setTool] = createSignal<ToolId>('brush');
   const [sizes, setSizes] = createSignal<Record<ToolId, number>>({ ...DEFAULT_SIZES });
   const [color, setColor] = createSignal(DEFAULT_COLOR);
+  const [secondaryColor, setSecondaryColor] = createSignal(DEFAULT_SECONDARY_COLOR);
   const [recent, setRecent] = createSignal<string[]>([]);
+  const [theme, setTheme] = createSignal<Theme>('light');
   const [shapeStyle, setShapeStyle] = createSignal<ShapeStyle>('outline');
   const [fillTolerance, setFillTolerance] = createSignal(DEFAULT_FILL_TOLERANCE);
   const [textStyle, setTextStyle] = createSignal<TextOptions>({ ...DEFAULT_TEXT_OPTIONS });
@@ -194,17 +198,66 @@ export default function Page() {
     toastTimer = setTimeout(() => setToast(null), 3000);
   }
 
+  function persistPrefs(next: {
+    color?: string;
+    secondary?: string;
+    recent?: string[];
+    theme?: Theme;
+  }) {
+    savePrefs({
+      color: next.color ?? color(),
+      secondary: next.secondary ?? secondaryColor(),
+      recent: next.recent ?? recent(),
+      theme: next.theme ?? theme(),
+    });
+  }
+
+  function rememberColor(hex: string): string[] {
+    const nextRecent = [hex, ...recent().filter((entry) => entry !== hex)].slice(0, 6);
+    setRecent(nextRecent);
+    return nextRecent;
+  }
+
   function applyColor(hex: string, options: { recent?: boolean } = {}) {
     const normalized = normalizeHex(hex);
     if (!normalized) return false;
     setColor(normalized);
     const addRecent = options.recent !== false;
-    const nextRecent = addRecent
-      ? [normalized, ...recent().filter((entry) => entry !== normalized)].slice(0, 6)
-      : recent();
-    if (addRecent) setRecent(nextRecent);
-    savePrefs({ color: normalized, recent: nextRecent });
+    const nextRecent = addRecent ? rememberColor(normalized) : recent();
+    persistPrefs({ color: normalized, recent: nextRecent });
     return true;
+  }
+
+  function applySecondaryColor(hex: string, options: { recent?: boolean } = {}) {
+    const normalized = normalizeHex(hex);
+    if (!normalized) return false;
+    setSecondaryColor(normalized);
+    const addRecent = options.recent !== false;
+    const nextRecent = addRecent ? rememberColor(normalized) : recent();
+    persistPrefs({ secondary: normalized, recent: nextRecent });
+    return true;
+  }
+
+  function swapColors() {
+    const nextPrimary = secondaryColor();
+    const nextSecondary = color();
+    setColor(nextPrimary);
+    setSecondaryColor(nextSecondary);
+    persistPrefs({ color: nextPrimary, secondary: nextSecondary });
+  }
+
+  function toggleTheme() {
+    const next: Theme = theme() === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    persistPrefs({ theme: next });
+    showToast(`${next === 'dark' ? 'Dark' : 'Light'} mode.`, 'info');
+  }
+
+  function adjustSizeBy(direction: 1 | -1) {
+    if (!toolSupportsSize(tool())) return;
+    const meta = TOOL_BY_ID[tool()];
+    const step = Math.max(1, Math.round((meta.maxSize ?? 24) / 32));
+    updateToolSize(currentSize() + direction * step);
   }
 
   function selectTool(next: ToolId) {
@@ -663,12 +716,40 @@ export default function Page() {
       return;
     }
 
+    if (!interactive && event.shiftKey && key === 'd') {
+      event.preventDefault();
+      toggleTheme();
+      return;
+    }
+
     if (!event.shiftKey) {
       const nextTool = TOOL_KEYS[key];
       if (nextTool) {
         event.preventDefault();
         selectTool(nextTool);
+        return;
       }
+    }
+
+    if (key === 'x') {
+      event.preventDefault();
+      swapColors();
+      return;
+    }
+    if (event.key === '[' || event.key === ']') {
+      event.preventDefault();
+      adjustSizeBy(event.key === '[' ? -1 : 1);
+      return;
+    }
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      zoomIn();
+      return;
+    }
+    if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      zoomOut();
+      return;
     }
   }
 
@@ -745,6 +826,7 @@ export default function Page() {
     const options = {
       tool: tool(),
       color: color(),
+      secondaryColor: secondaryColor(),
       size: currentSize(),
       shapeStyle: shapeStyle(),
       fillTolerance: fillTolerance(),
@@ -768,6 +850,13 @@ export default function Page() {
 
   createEffect(() => {
     if (typeof document === 'undefined') return;
+    const next = theme();
+    document.documentElement.dataset.theme = next;
+    document.documentElement.style.colorScheme = next;
+  });
+
+  createEffect(() => {
+    if (typeof document === 'undefined') return;
     const snapshot = state();
     const title = documentTitleFor(snapshot.docName, snapshot.dirty);
     document.title = title;
@@ -780,11 +869,17 @@ export default function Page() {
     setIsMac(isMacPlatform());
     const prefs = loadPrefs();
     if (prefs.color) setColor(prefs.color);
+    if (prefs.secondary) setSecondaryColor(prefs.secondary);
     if (prefs.recent) setRecent(prefs.recent);
+    const prefersDark =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    setTheme(prefs.theme ?? (prefersDark ? 'dark' : 'light'));
 
     engine = new PaintEngine(canvasRef, {
       tool: tool(),
       color: color(),
+      secondaryColor: secondaryColor(),
       size: currentSize() || 1,
       shapeStyle: shapeStyle(),
       fillTolerance: fillTolerance(),
@@ -793,6 +888,7 @@ export default function Page() {
       onChange: (next) => setState(next),
       onToast: (message, tone) => showToast(message, tone),
       onColorPick: (hex) => applyColor(hex),
+      onSecondaryColorPick: (hex) => applySecondaryColor(hex),
       onTextStart: (point) => beginText(point),
       onTextEnd: () => clearTextSession(),
     });
@@ -999,6 +1095,15 @@ export default function Page() {
           </button>
           <button
             type="button"
+            class="icon-btn theme-toggle"
+            aria-label={theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={`Switch to ${theme() === 'dark' ? 'light' : 'dark'} mode (Shift+D)`}
+            onClick={toggleTheme}
+          >
+            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} size={18} />
+          </button>
+          <button
+            type="button"
             class="btn btn-primary"
             aria-label={`Export PNG (${combo('S')})`}
             title={`Export PNG (${combo('S')})`}
@@ -1105,7 +1210,14 @@ export default function Page() {
         </main>
 
         <aside class="inspector" aria-label="Color and tool options">
-          <ColorPanel color={color()} recent={recent()} onPick={(hex) => applyColor(hex)} />
+          <ColorPanel
+            color={color()}
+            secondary={secondaryColor()}
+            recent={recent()}
+            onPick={(hex) => applyColor(hex)}
+            onSecondaryPick={(hex) => applySecondaryColor(hex)}
+            onSwap={swapColors}
+          />
 
           <div class="panel-rule" aria-hidden="true" />
 
@@ -1129,11 +1241,9 @@ export default function Page() {
           <div class="panel-rule" aria-hidden="true" />
 
           <div class="panel-tip">
-            <Icon name="sparkle" size={16} />
             <p>
-              <strong>Keep flowing.</strong> Hold <kbd>Space</kbd> and drag to pan, or press{' '}
-              <kbd>{modKey()}</kbd>
-              <kbd>0</kbd> to fit the canvas.
+              <kbd>Space</kbd> + drag to pan · <kbd>{modKey()}</kbd>
+              <kbd>0</kbd> fit · right-click draws Color 2
             </p>
           </div>
         </aside>

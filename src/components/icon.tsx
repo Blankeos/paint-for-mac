@@ -31,7 +31,9 @@ export type IconName =
   | 'info'
   | 'alert'
   | 'sparkle'
-  | 'image';
+  | 'image'
+  | 'sun'
+  | 'moon';
 
 const paths: Record<IconName, () => JSX.Element> = {
   brush: () => (
@@ -234,6 +236,13 @@ const paths: Record<IconName, () => JSX.Element> = {
   sparkle: () => (
     <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
   ),
+  sun: () => (
+    <>
+      <circle cx="12" cy="12" r="3.6" />
+      <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </>
+  ),
+  moon: () => <path d="M20.4 14.2A8.5 8.5 0 0 1 9.8 3.6a8.5 8.5 0 1 0 10.6 10.6Z" />,
   image: () => (
     <>
       <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />

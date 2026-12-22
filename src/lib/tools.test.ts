@@ -102,15 +102,15 @@ describe('palette', () => {
     expect(PALETTE.some((color) => color.hex.toLowerCase() === DEFAULT_COLOR.toLowerCase())).toBe(
       true
     );
-    expect(paletteNameFor(DEFAULT_COLOR)).toBe('Persimmon');
+    expect(paletteNameFor(DEFAULT_COLOR)).toBe('Black');
     expect(DEFAULT_FILL_TOLERANCE).toBeGreaterThanOrEqual(0);
     expect(DEFAULT_FILL_TOLERANCE).toBeLessThanOrEqual(255);
   });
 
   test('paletteNameFor is case-insensitive and returns null for unknown colours', () => {
-    expect(paletteNameFor('#D9532B')).toBe('Persimmon');
-    expect(paletteNameFor('#1D1B18')).toBe('Ink');
-    expect(paletteNameFor('#000000')).toBeNull();
+    expect(paletteNameFor('#000000')).toBe('Black');
+    expect(paletteNameFor('#7F7F7F')).toBe('Dark gray');
+    expect(paletteNameFor('#123456')).toBeNull();
     expect(paletteNameFor('not-a-color')).toBeNull();
   });
 });

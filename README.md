@@ -1,18 +1,18 @@
 # Paint for Mac
 
-A tiny, joyful paint studio for your desktop. Paint for Mac is a focused bitmap editor built with **SolidJS**, **Vike**, and **Tauri v1** — it runs as a native macOS app and as a static web app in the browser.
+A focused classic Paint studio for your desktop. Paint for Mac is built with **SolidJS**, **Vike**, and **Tauri v1** — it runs as a native macOS app and as a static web app in the browser.
 
-It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, a curated palette, and no setup dialogs in the way.
+It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, the classic Paint palette, and no setup dialogs in the way.
 
-![Paint for Mac with a painted landscape, the inline Text tool active, and the text inspector on the right](docs/screenshot.png)
+![Paint for Mac showing the classic Paint toolbar, dual color wells, palette and brush options](docs/screenshot.png)
 
 ## Features
 
-- **Paint tools** — Pencil, Brush, and Eraser with per-tool sizes (1–96 px), live circular cursor preview, size preview card, and optional transparent backgrounds.
+- **Paint tools** — Pencil, Brush, and Eraser with per-tool sizes (1–96 px), quick-size buttons, `[` / `]` size keys, live circular cursor preview, size preview card, and optional transparent backgrounds.
 - **Shapes** — Line (Shift snaps to 45°), Rectangle, and Ellipse with Outline / Filled styles (Shift draws squares and circles). Live previews while dragging.
 - **Text** — Click the canvas with the Text tool (`T`) to type multiline text inline. Pick Sans / Serif / Mono, a size from 10–120 px, and Bold / Italic in the inspector. Text previews live in the current color, works on white or transparent canvases, commits as one undo step with `⌘Enter`, clicking away, or switching tools, and cancels with `Esc`.
 - **Flood fill** — Bucket fill with adjustable tolerance for anti-aliased edges.
-- **Eyedropper** — Pick any painted pixel, or Alt-click from any paint tool without switching.
+- **Color 1 & Color 2** — Left-click a swatch for Color 1, right-click for Color 2, `X` swaps them. Left-drag paints with Color 1 and right-drag paints with Color 2 in any paint tool; the eyedropper picks either color the same way. Alt-click still picks Color 1 from any tool.
 - **Selection** — Rectangular marquee; drag inside to move pixels, apply with Enter, cancel with Esc, clear with Delete/Backspace, Select All, Cut and Copy. The inspector shows contextual selection actions.
 - **Undo / redo** — Snapshot history with a byte budget, toolbar buttons and shortcuts, correct disabled states, and dimension-aware undo for canvas resizes. Dirty state reflects whether you are back at the last clean snapshot.
 - **Clipboard** — Copy the selection (or the whole canvas) as a PNG, cut selections, and paste images as a new canvas via the Paste button or native paste. Unsupported browser clipboard APIs fail with a helpful message instead of doing nothing.
@@ -22,8 +22,8 @@ It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, a curated
 - **Document title and dirty state** — The window (and browser tab) title tracks the document: `Untitled — Paint for Mac`, prefixed with `●` when there are unsaved changes.
 - **Canvas resizing** — Resize through a dialog with presets, a 3 × 3 anchor grid that preserves artwork, and validation. New canvases can start white or transparent. Resizing is undoable.
 - **View controls** — Zoom buttons and shortcuts, Fit to window, 100%, zoom at the pointer, scroll/trackpad panning, Space + drag panning, and Pan tool / middle-mouse pan.
-- **Keyboard-first workflow** — Every tool, file action, and view action has a shortcut; press `?` or click **Shortcuts** in the status bar for the full cheat sheet. All controls have tooltips, `aria-label`s, pressed states, and visible focus rings.
-- **Crafted, quiet UI** — Warm paper-and-ink palette, persimmon accent, canvas on a dotted drafting desk, checkered transparent canvas, reduced-motion support, and layouts verified from the desktop app's 960 × 640 minimum window up to 1440 × 900. Recent colors persist locally.
+- **Keyboard-first workflow** — Every tool, file action, and view action has a shortcut (including size steppers, color swap and theme); press `?` or click **Shortcuts** in the status bar for the full cheat sheet. All controls have tooltips, `aria-label`s, pressed states, and visible focus rings.
+- **Classic Paint look** — Windows-style neutral chrome with Segoe-like Selawik typography, blue accent, crisp square controls, the classic 10 × 2 Paint palette, flat canvas workspace, checkered transparency, and a working light/dark mode (`Shift+D` or the top-bar moon/sun button; follows the system on first run and persists). Recent colors, secondary color and theme persist locally.
 
 ## Keyboard shortcuts
 
@@ -45,6 +45,11 @@ On macOS use `⌘`; on Windows/Linux use `Ctrl`.
 | Zoom at pointer | `⌘` + scroll |
 | Pick color quickly | `Alt` + click |
 | Snap lines and shapes | Hold `Shift` while dragging |
+| Toggle light / dark mode | `Shift` + `D` |
+| Swap Color 1 / Color 2 | `X` |
+| Decrease / increase brush size | `[` / `]` |
+| Draw / pick / fill with Color 2 | Right-click + drag / right-click / right-click |
+| Zoom in / out without modifier | `+` / `−` |
 | Shortcut cheat sheet | `?` |
 
 ## Development

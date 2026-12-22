@@ -1,7 +1,7 @@
 {
   "name": "paint-for-mac",
   "version": "1.0.0",
-  "description": "A tiny, joyful paint studio for Mac and the web — brushes, shapes, fill, selection, undo and PNG export.",
+  "description": "A classic Paint studio for Mac and the web — brushes, shapes, fill, selection, right-click Color 2, undo and PNG export.",
   "type": "module",
   "scripts": {
     "start": "vite",

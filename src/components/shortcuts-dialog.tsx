@@ -40,6 +40,9 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
         { keys: ['G'], label: 'Fill' },
         { keys: ['I'], label: 'Eyedropper' },
         { keys: ['T'], label: 'Text' },
+        { keys: ['['], label: 'Decrease brush size' },
+        { keys: [']'], label: 'Increase brush size' },
+        { keys: ['X'], label: 'Swap Color 1 and Color 2' },
       ],
     },
     {
@@ -56,6 +59,7 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
         { keys: ['Esc'], label: 'Cancel selection or text' },
         { keys: ['⌫'], label: 'Clear selected pixels' },
         { keys: [alt, 'click'], label: 'Pick color with any paint tool' },
+        { keys: ['Right-click', 'drag'], label: 'Paint with Color 2' },
       ],
     },
     {
@@ -68,6 +72,8 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
         { keys: [mod, '−'], label: 'Zoom out' },
         { keys: [mod, '0'], label: 'Fit canvas to window' },
         { keys: [mod, '1'], label: 'Zoom to 100%' },
+        { keys: ['+', '−'], label: 'Zoom in / out without modifier' },
+        { keys: ['Shift', 'D'], label: 'Toggle light / dark mode' },
         { keys: ['Space', 'drag'], label: 'Pan the canvas' },
         { keys: [mod, 'scroll'], label: 'Zoom at the pointer' },
         { keys: ['Shift', 'drag'], label: 'Snap shapes and lines' },

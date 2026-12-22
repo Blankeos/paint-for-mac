@@ -38,6 +38,8 @@ export function ToolPanel(props: ToolPanelProps) {
   const dotPx = () => clamp(Math.round(props.size), 3, 46);
   const linePx = () => clamp(Math.round(props.size), 2, 30);
   const shapeStroke = () => clamp(Math.round(props.size), 1, 13);
+  const quickSizes = () =>
+    [1, 2, 4, 8, 16, 32, 64, 96].filter((size) => size >= minSize() && size <= maxSize());
 
   const caption = () => {
     switch (props.tool) {
@@ -97,6 +99,23 @@ export function ToolPanel(props: ToolPanelProps) {
           style={{ '--range-progress': `${((props.size - minSize()) / (maxSize() - minSize())) * 100}%` }}
           onInput={(event) => props.onSize(Number(event.currentTarget.value))}
         />
+        <div class="size-presets" role="group" aria-label="Quick sizes">
+          <For each={quickSizes()}>
+            {(size) => (
+              <button
+                type="button"
+                class="size-preset"
+                classList={{ active: props.size === size }}
+                aria-pressed={props.size === size}
+                aria-label={`${size} px`}
+                title={`${size} px`}
+                onClick={() => props.onSize(size)}
+              >
+                {size}
+              </button>
+            )}
+          </For>
+        </div>
         <div class="size-preview">
           <div class="size-stage" classList={{ checker: props.tool === 'eraser' }} aria-hidden="true">
             <Switch>

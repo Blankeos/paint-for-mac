@@ -51,6 +51,7 @@ export type EngineState = {
 export type EngineOptions = {
   tool: ToolId;
   color: string;
+  secondaryColor?: string;
   size: number;
   shapeStyle: ShapeStyle;
   fillTolerance: number;
@@ -59,6 +60,7 @@ export type EngineOptions = {
   onChange: (state: EngineState) => void;
   onToast: (message: string, tone?: ToastTone) => void;
   onColorPick: (hex: string) => void;
+  onSecondaryColorPick?: (hex: string) => void;
   /** Fired when a click with the Text tool opens a new inline editor at a document point. */
   onTextStart?: (point: Point) => void;
   /** Fired when the engine ends the text draft (commit, cancel, or document change). */
@@ -203,6 +205,8 @@ export class PaintEngine {
 
   private tool: ToolId;
   private color: string;
+  private secondaryColor: string;
+  private activeColor: string;
   private size: number;
   private shapeStyle: ShapeStyle;
   private fillTolerance: number;
@@ -259,7 +263,9 @@ export class PaintEngine {
     this.ctx = ctx;
 
     this.tool = opts.tool;
-    this.color = normalizeHex(opts.color) ?? '#d9532b';
+    this.color = normalizeHex(opts.color) ?? '#000000';
+    this.secondaryColor = normalizeHex(opts.secondaryColor ?? '') ?? '#ffffff';
+    this.activeColor = this.color;
     this.size = opts.size;
     this.shapeStyle = opts.shapeStyle;
     this.fillTolerance = opts.fillTolerance;
@@ -326,6 +332,7 @@ export class PaintEngine {
   setOptions(next: {
     tool: ToolId;
     color: string;
+    secondaryColor?: string;
     size: number;
     shapeStyle: ShapeStyle;
     fillTolerance: number;
@@ -341,6 +348,10 @@ export class PaintEngine {
     }
     this.tool = next.tool;
     this.color = normalizeHex(next.color) ?? this.color;
+    if (next.secondaryColor !== undefined) {
+      this.secondaryColor = normalizeHex(next.secondaryColor) ?? this.secondaryColor;
+    }
+    this.activeColor = this.color;
     this.size = clamp(next.size, 1, 96);
     this.shapeStyle = next.shapeStyle;
     this.fillTolerance = clamp(next.fillTolerance, 0, 255);
@@ -1121,7 +1132,8 @@ export class PaintEngine {
 
   private onPointerDown = (event: PointerEvent) => {
     if (this.mode.kind !== 'idle') return;
-    if (event.button !== 0 && event.button !== 1) return;
+    if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+    const secondary = event.button === 2;
 
     this.canvas.focus({ preventScroll: true });
     const view = this.viewPos(event);
@@ -1130,7 +1142,7 @@ export class PaintEngine {
     this.updateCursorFromDoc(doc, inside);
 
     // Pan: middle mouse, Space + drag, or the Pan tool.
-    if (event.button === 1 || this.spaceHeld || (this.tool === 'hand' && event.button === 0)) {
+    if (event.button === 1 || this.spaceHeld || (this.tool === 'hand' && (event.button === 0 || event.button === 2))) {
       event.preventDefault();
       this.capturePointer(event.pointerId);
       this.mode = {
@@ -1147,33 +1159,36 @@ export class PaintEngine {
       return;
     }
 
-    if (event.button !== 0) return;
-
     if (this.tool === 'select') {
+      if (event.button !== 0) return;
       this.handleSelectDown(event, doc, inside);
       return;
     }
+    if (event.button !== 0 && event.button !== 2) return;
 
     if (!inside) return;
     event.preventDefault();
+    this.activeColor = secondary ? this.secondaryColor : this.color;
 
-    // Alt-click is a quick eyedropper from any paint tool.
+    // Alt-click is a quick eyedropper from any paint tool (right button picks the secondary color).
     if (event.altKey) {
-      this.pickColorAt(doc);
+      this.pickColorAt(doc, secondary);
       return;
     }
 
     if (this.tool === 'eyedropper') {
-      this.pickColorAt(doc);
+      this.pickColorAt(doc, secondary);
       return;
     }
 
     if (this.tool === 'fill') {
-      this.applyFillAt(doc);
+      this.applyFillAt(doc, this.activeColor);
       return;
     }
 
     if (this.tool === 'text') {
+      if (secondary) return;
+      this.activeColor = this.color;
       this.beginTextAt(doc);
       return;
     }
@@ -1338,6 +1353,9 @@ export class PaintEngine {
   private onPointerUp = (event: PointerEvent) => {
     const mode = this.mode;
     if (mode.kind === 'idle' || mode.pointerId !== event.pointerId) return;
+    const finishActive = () => {
+      this.activeColor = this.color;
+    };
 
     this.releasePointer(event.pointerId);
     const view = this.viewPos(event);
@@ -1412,6 +1430,7 @@ export class PaintEngine {
         break;
       }
     }
+    finishActive();
   };
 
   private onPointerCancel = (event: PointerEvent) => {
@@ -1448,6 +1467,7 @@ export class PaintEngine {
         break;
     }
     this.mode = { kind: 'idle' };
+    this.activeColor = this.color;
     this.updateCursorCss();
     this.requestRender();
     this.emit();
@@ -1507,7 +1527,11 @@ export class PaintEngine {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(1, this.size);
-    const paint = eraser ? (this.background === 'white' ? '#ffffff' : '#000000') : this.color;
+    const paint = eraser
+      ? this.background === 'white'
+        ? '#ffffff'
+        : '#000000'
+      : this.activeColor;
     ctx.strokeStyle = paint;
     ctx.fillStyle = paint;
   }
@@ -1555,8 +1579,8 @@ export class PaintEngine {
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = this.color;
-    ctx.fillStyle = this.color;
+    ctx.strokeStyle = this.activeColor;
+    ctx.fillStyle = this.activeColor;
     ctx.lineWidth = lineWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1601,7 +1625,7 @@ export class PaintEngine {
     return true;
   }
 
-  private applyFillAt(doc: Point) {
+  private applyFillAt(doc: Point, color = this.color) {
     const x = clamp(Math.floor(doc.x), 0, this.width - 1);
     const y = clamp(Math.floor(doc.y), 0, this.height - 1);
     const image = this.baseCtx.getImageData(0, 0, this.width, this.height);
@@ -1611,7 +1635,7 @@ export class PaintEngine {
       this.height,
       x,
       y,
-      hexToRgba(this.color),
+      hexToRgba(color),
       this.fillTolerance
     );
     if (!changed) {
@@ -1624,7 +1648,7 @@ export class PaintEngine {
     this.emit();
   }
 
-  private pickColorAt(doc: Point) {
+  private pickColorAt(doc: Point, secondary = false) {
     const x = clamp(Math.floor(doc.x), 0, this.width - 1);
     const y = clamp(Math.floor(doc.y), 0, this.height - 1);
     const pixel = this.baseCtx.getImageData(x, y, 1, 1).data;
@@ -1638,7 +1662,8 @@ export class PaintEngine {
       pixel[1] * alpha + 255 * (1 - alpha),
       pixel[2] * alpha + 255 * (1 - alpha)
     );
-    this.opts.onColorPick(hex);
+    if (secondary) this.opts.onSecondaryColorPick?.(hex);
+    else this.opts.onColorPick(hex);
   }
 
   // ---------------------------------------------------------------------------
@@ -1660,9 +1685,9 @@ export class PaintEngine {
     tile.height = 16;
     const ctx = tile.getContext('2d');
     if (!ctx) return null;
-    ctx.fillStyle = '#f7f4ee';
+    ctx.fillStyle = '#f5f5f5';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#e4ded4';
+    ctx.fillStyle = '#d8d8d8';
     ctx.fillRect(0, 0, 8, 8);
     ctx.fillRect(8, 8, 8, 8);
     this.checker = this.ctx.createPattern(tile, 'repeat');
@@ -1681,11 +1706,11 @@ export class PaintEngine {
     const w = this.width * this.zoom;
     const h = this.height * this.zoom;
 
-    // Paper + soft shadow.
+    // Paper + a crisp, native-feeling drop shadow.
     ctx.save();
-    ctx.shadowColor = 'rgba(48, 35, 20, 0.26)';
-    ctx.shadowBlur = 34;
-    ctx.shadowOffsetY = 14;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.32)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(x, y, w, h);
     ctx.restore();
@@ -1739,7 +1764,7 @@ export class PaintEngine {
 
     // Crisp hairline border around the paper.
     ctx.save();
-    ctx.strokeStyle = 'rgba(48, 35, 20, 0.16)';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
     ctx.restore();
@@ -1756,7 +1781,7 @@ export class PaintEngine {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
       ctx.setLineDash([]);
       ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
-      ctx.strokeStyle = '#1d1b18';
+      ctx.strokeStyle = '#000000';
       ctx.setLineDash([5, 5]);
       ctx.lineDashOffset = -this.antsPhase;
       ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));

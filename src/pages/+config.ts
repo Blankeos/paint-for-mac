@@ -6,7 +6,7 @@ export default {
   extends: [config],
   title: 'Paint for Mac',
   description:
-    'A tiny, joyful paint studio for your desktop — brushes, shapes, flood fill, selection, undo and PNG export.',
+    'A classic Paint studio for your desktop — brushes, shapes, flood fill, selection, undo and PNG export.',
   favicon: '/favicon.svg',
   lang: 'en',
 } satisfies Config;
