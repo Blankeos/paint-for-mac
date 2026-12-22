@@ -29,8 +29,23 @@ import {
   type TextOptions,
   type ToolId,
 } from './paint';
+import {
+  MIN_TRANSFORM_SIZE,
+  compositeTransformedPixels,
+  flipPixels,
+  moveTransform,
+  normalizeAngle,
+  pointInTransform,
+  rotate90Pixels,
+  selectionToTransform,
+  transformBounds,
+  type PixelBuffer,
+  type Transform,
+} from './transform';
 
 export type ToastTone = 'info' | 'success' | 'error';
+
+export type SelectionInfo = Transform & { lifted: boolean };
 
 export type LayerInfo = {
   id: string;
@@ -58,6 +73,7 @@ export type EngineState = {
   pngBytes: number | null;
   layers: LayerInfo[];
   activeLayerId: string;
+  selection: SelectionInfo | null;
 };
 
 export type EngineOptions = {
@@ -145,7 +161,7 @@ type Mode =
       kind: 'move-selection';
       pointerId: number;
       startDoc: Point;
-      startOffset: Point;
+      startCenter: Point;
       moved: boolean;
     };
 
@@ -281,12 +297,14 @@ export class PaintEngine {
   private pointerInsidePaper = false;
   private cursor: { x: number; y: number } | null = null;
 
-  // Selection state. `selRect` is the original marquee; `selOffset` is where the floating
-  // pixels currently sit, so the visible selection box is `selRect` shifted by `selOffset`.
+  // Selection state. `selRect` is the marquee; once lifted, `transform` describes the
+  // floating pixels and the on-canvas transform box.
   private selRect: Rect | null = null;
-  private selOffset: Point = { x: 0, y: 0 };
   private floating: HTMLCanvasElement | null = null;
   private captureBase: ImageData | null = null;
+  private transform: Transform | null = null;
+  private transformDirty = false;
+  private duplicateFloating = false;
 
   private antsRaf: number | null = null;
   private antsPhase = 0;
@@ -787,12 +805,25 @@ export class PaintEngine {
   ): Promise<{ blob: Blob; width: number; height: number; scope: 'selection' | 'canvas' } | null> {
     const visual = this.visualSelection();
     if (selectionOnly && visual) {
-      if (this.floating) {
+      if (this.floating && this.transform) {
+        const t = this.transform;
+        const w = Math.max(1, Math.round(t.width));
+        const h = Math.max(1, Math.round(t.height));
         const out = document.createElement('canvas');
-        out.width = this.floating.width;
-        out.height = this.floating.height;
-        out.getContext('2d')?.drawImage(this.floating, 0, 0);
-        return { blob: await canvasToBlob(out), width: out.width, height: out.height, scope: 'selection' };
+        out.width = w;
+        out.height = h;
+        const ctx = out.getContext('2d');
+        if (ctx) {
+          const source = this.readPixels(this.floating);
+          const destImage = ctx.getImageData(0, 0, w, h);
+          compositeTransformedPixels(
+            { width: w, height: h, data: destImage.data },
+            source,
+            { cx: w / 2, cy: h / 2, width: t.width, height: t.height, angle: t.angle }
+          );
+          ctx.putImageData(destImage, 0, 0);
+        }
+        return { blob: await canvasToBlob(out), width: w, height: h, scope: 'selection' };
       }
       const x = clamp(Math.round(visual.x), 0, this.width - 1);
       const y = clamp(Math.round(visual.y), 0, this.height - 1);
@@ -819,8 +850,8 @@ export class PaintEngine {
       ctx.fillRect(0, 0, this.width, this.height);
     }
     this.drawLayers(ctx, 0, 0, this.width, this.height);
-    if (this.floating && this.selRect) {
-      ctx.drawImage(this.floating, this.selRect.x + this.selOffset.x, this.selRect.y + this.selOffset.y);
+    if (this.floating && this.transform) {
+      this.compositeFloating(ctx, this.width, this.height);
     }
     return out;
   }
@@ -994,15 +1025,34 @@ export class PaintEngine {
     return this.visualSelection() !== null;
   }
 
+  /** Current transform box for the overlay (marquee or lifted transform). */
+  selectionInfo(): SelectionInfo | null {
+    if (this.transform) return { ...this.transform, lifted: true };
+    if (!this.selRect || this.selRect.w < 1 || this.selRect.h < 1) return null;
+    const t = selectionToTransform(this.selRect);
+    return { ...t, lifted: false };
+  }
+
   private visualSelection(): Rect | null {
+    if (this.transform) {
+      const b = transformBounds(this.transform);
+      if (b.w < 0.001 || b.h < 0.001) return null;
+      return b;
+    }
     if (!this.selRect) return null;
     if (this.selRect.w < 1 || this.selRect.h < 1) return null;
     return {
-      x: Math.round(this.selRect.x) + this.selOffset.x,
-      y: Math.round(this.selRect.y) + this.selOffset.y,
+      x: Math.round(this.selRect.x),
+      y: Math.round(this.selRect.y),
       w: Math.round(this.selRect.w),
       h: Math.round(this.selRect.h),
     };
+  }
+
+  private selectionContains(point: Point): boolean {
+    if (this.transform) return pointInTransform(point, this.transform);
+    const visual = this.visualSelection();
+    return Boolean(visual && pointInRect(point, visual));
   }
 
   selectAll() {
@@ -1010,14 +1060,15 @@ export class PaintEngine {
     if (this.floating) this.finalizeSelection();
     else if (this.selRect) this.resetSelectionState();
     this.selRect = { x: 0, y: 0, w: this.width, h: this.height };
-    this.selOffset = { x: 0, y: 0 };
+    this.transform = null;
+    this.transformDirty = false;
     this.startAnts();
     this.updateCursorCss();
     this.requestRender();
     this.emit();
   }
 
-  /** Applies (stamps) a floating selection, or simply clears a marquee. */
+  /** Applies (stamps) a floating selection or transform, or simply clears a marquee. */
   applySelection() {
     if (this.mode.kind !== 'idle') return;
     if (this.hasSelection()) this.finalizeSelection();
@@ -1032,12 +1083,72 @@ export class PaintEngine {
       this.updateCursorCss();
       this.requestRender();
       this.emit();
-    } else if (this.selRect) {
+    } else if (this.selRect || this.transform || this.floating) {
       this.resetSelectionState();
       this.updateCursorCss();
       this.requestRender();
       this.emit();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Direct transform handles + whole-image operations
+  // ---------------------------------------------------------------------------
+
+  /** Lifts the marquee pixels onto the transform layer; safe to call repeatedly. */
+  beginSelectionTransform(options: { duplicate?: boolean } = {}): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    if (this.transform) return true;
+    if (!this.selRect) return false;
+    return this.cutSelectionToFloating(options.duplicate === true) && this.transform !== null;
+  }
+
+  previewSelectionTransform(patch: Partial<Transform>): boolean {
+    if (this.mode.kind !== 'idle' || !this.transform) return false;
+    const current = this.transform;
+    const next: Transform = {
+      cx: patch.cx ?? current.cx,
+      cy: patch.cy ?? current.cy,
+      width: Math.max(MIN_TRANSFORM_SIZE, patch.width ?? current.width),
+      height: Math.max(MIN_TRANSFORM_SIZE, patch.height ?? current.height),
+      angle: patch.angle !== undefined ? normalizeAngle(patch.angle) : current.angle,
+    };
+    if (
+      next.cx === current.cx &&
+      next.cy === current.cy &&
+      next.width === current.width &&
+      next.height === current.height &&
+      next.angle === current.angle
+    ) {
+      return true;
+    }
+    this.transform = next;
+    this.transformDirty = true;
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  /** Moves the selection/transform by a document-space delta (nudge, move). */
+  nudgeSelection(dx: number, dy: number): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (!this.hasSelection()) return false;
+    if (!this.transform && !this.beginSelectionTransform()) return false;
+    return this.previewSelectionTransform(moveTransform(this.transform!, dx, dy));
+  }
+
+  /** Starts a free transform around the whole active layer (or current selection). */
+  startFreeTransform(): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    if (this.tool !== 'select') {
+      this.tool = 'select';
+    }
+    if (!this.selRect && !this.transform) {
+      this.selRect = { x: 0, y: 0, w: this.width, h: this.height };
+    }
+    return this.beginSelectionTransform();
   }
 
   // ---------------------------------------------------------------------------
@@ -1181,13 +1292,11 @@ export class PaintEngine {
     if (!visual) return false;
 
     if (this.floating) {
-      // The cut already removed the pixels from their original spot; drop the floating copy.
-      this.floating = null;
-      this.captureBase = null;
-      this.selRect = null;
-      this.selOffset = { x: 0, y: 0 };
-      this.stopAnts();
-      this.pushHistory();
+      const changed = !this.duplicateFloating;
+      // A normal lift already cut pixels from the layer; dropping the floating copy deletes them.
+      // An Alt-duplicate leaves the original untouched.
+      this.resetSelectionState();
+      if (changed) this.pushHistory();
     } else {
       const x = clamp(Math.round(visual.x), 0, this.width - 1);
       const y = clamp(Math.round(visual.y), 0, this.height - 1);
@@ -1217,43 +1326,90 @@ export class PaintEngine {
     ctx.restore();
   }
 
-  private cutSelectionToFloating() {
-    const rect = this.visualSelection();
-    if (!rect) return;
+  private readPixels(canvas: HTMLCanvasElement): PixelBuffer {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas is not available');
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return { width: canvas.width, height: canvas.height, data: image.data };
+  }
+
+  private writePixels(
+    ctx: CanvasRenderingContext2D,
+    buffer: PixelBuffer,
+    dx = 0,
+    dy = 0
+  ) {
+    const image = ctx.createImageData
+      ? ctx.createImageData(buffer.width, buffer.height)
+      : ctx.getImageData(dx, dy, buffer.width, buffer.height);
+    image.data.set(buffer.data);
+    ctx.putImageData(image, dx, dy);
+  }
+
+  private compositeFloating(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    if (!this.floating || !this.transform) return;
+    const source = this.readPixels(this.floating);
+    const destImage = ctx.getImageData(0, 0, width, height);
+    const dest: PixelBuffer = { width, height, data: destImage.data };
+    compositeTransformedPixels(dest, source, this.transform);
+    ctx.putImageData(destImage, 0, 0);
+  }
+
+  private stampFloating() {
+    if (!this.floating || !this.transform) return;
+    this.compositeFloating(this.baseCtx, this.width, this.height);
+  }
+
+  private cutSelectionToFloating(duplicate = false): boolean {
+    if (!this.selRect) return false;
+    const rect = this.selRect;
+    const clipped: Rect = {
+      x: clamp(Math.round(rect.x), 0, this.width),
+      y: clamp(Math.round(rect.y), 0, this.height),
+      w: clamp(Math.round(rect.w), 0, this.width),
+      h: clamp(Math.round(rect.h), 0, this.height),
+    };
+    clipped.w = Math.min(clipped.w, this.width - clipped.x);
+    clipped.h = Math.min(clipped.h, this.height - clipped.y);
+    if (clipped.w < 1 || clipped.h < 1) return false;
     const float = document.createElement('canvas');
-    float.width = rect.w;
-    float.height = rect.h;
-    float.getContext('2d')?.drawImage(this.base, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
-    this.captureBase = this.baseCtx.getImageData(0, 0, this.width, this.height);
-    this.fillRegion(rect.x, rect.y, rect.w, rect.h);
+    float.width = clipped.w;
+    float.height = clipped.h;
+    float
+      .getContext('2d')
+      ?.drawImage(this.base, clipped.x, clipped.y, clipped.w, clipped.h, 0, 0, clipped.w, clipped.h);
+    if (duplicate) {
+      this.captureBase = null;
+      this.duplicateFloating = true;
+    } else {
+      this.captureBase = this.baseCtx.getImageData(0, 0, this.width, this.height);
+      this.duplicateFloating = false;
+      this.fillRegion(clipped.x, clipped.y, clipped.w, clipped.h);
+    }
     this.floating = float;
-    this.selRect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
-    this.selOffset = { x: 0, y: 0 };
+    this.selRect = { x: clipped.x, y: clipped.y, w: clipped.w, h: clipped.h };
+    this.transform = selectionToTransform(clipped);
+    this.transformDirty = false;
+    this.requestRender();
+    this.emit();
+    return true;
   }
 
   private finalizeSelection() {
-    if (!this.selRect) return;
-    if (this.floating) {
-      const moved = this.selOffset.x !== 0 || this.selOffset.y !== 0;
-      if (moved) {
-        const ctx = this.baseCtx;
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(this.floating, this.selRect.x + this.selOffset.x, this.selRect.y + this.selOffset.y);
-        ctx.restore();
-        this.floating = null;
-        this.captureBase = null;
-        this.selRect = null;
-        this.selOffset = { x: 0, y: 0 };
-        this.stopAnts();
-        this.pushHistory();
-      } else {
-        // The selection was picked up and never moved: put it back without adding history.
-        if (this.captureBase) this.baseCtx.putImageData(this.captureBase, 0, 0);
-        this.resetSelectionState();
-      }
+    if (!this.floating || !this.transform) {
+      this.resetSelectionState();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return;
+    }
+    if (this.transformDirty) {
+      this.stampFloating();
+      this.resetSelectionState();
+      this.pushHistory();
     } else {
+      // Nothing moved/scaled/rotated: restore the lifted pixels, or discard a duplicate copy.
+      if (this.captureBase) this.baseCtx.putImageData(this.captureBase, 0, 0);
       this.resetSelectionState();
     }
     this.updateCursorCss();
@@ -1263,10 +1419,225 @@ export class PaintEngine {
 
   private resetSelectionState() {
     this.selRect = null;
-    this.selOffset = { x: 0, y: 0 };
     this.floating = null;
     this.captureBase = null;
+    this.transform = null;
+    this.transformDirty = false;
+    this.duplicateFloating = false;
     this.stopAnts();
+  }
+
+  private setMarquee(rect: Rect) {
+    this.resetSelectionState();
+    const x = clamp(Math.round(rect.x), 0, this.width);
+    const y = clamp(Math.round(rect.y), 0, this.height);
+    const w = clamp(Math.round(rect.w), 0, this.width - x);
+    const h = clamp(Math.round(rect.h), 0, this.height - y);
+    if (w < 1 || h < 1) return;
+    this.selRect = { x, y, w, h };
+    this.startAnts();
+  }
+
+  /** Stamps any live transform, clears selection and returns the document-space bounds affected. */
+  private consumeSelectionBounds(): Rect | null {
+    let bounds: Rect | null = null;
+    if (this.transform && this.floating) {
+      const b = transformBounds(this.transform);
+      bounds = {
+        x: clamp(Math.floor(b.x), 0, this.width),
+        y: clamp(Math.floor(b.y), 0, this.height),
+        w: 0,
+        h: 0,
+      };
+      bounds.w = clamp(Math.ceil(b.x + b.w), 0, this.width) - bounds.x;
+      bounds.h = clamp(Math.ceil(b.y + b.h), 0, this.height) - bounds.y;
+      if (this.transformDirty) this.stampFloating();
+      else if (this.captureBase) this.baseCtx.putImageData(this.captureBase, 0, 0);
+    } else if (this.selRect) {
+      const x = clamp(Math.round(this.selRect.x), 0, this.width);
+      const y = clamp(Math.round(this.selRect.y), 0, this.height);
+      bounds = {
+        x,
+        y,
+        w: clamp(Math.round(this.selRect.w), 0, this.width - x),
+        h: clamp(Math.round(this.selRect.h), 0, this.height - y),
+      };
+    }
+    this.resetSelectionState();
+    if (!bounds || bounds.w < 1 || bounds.h < 1) return null;
+    return bounds;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Whole-image / selection image operations
+  // ---------------------------------------------------------------------------
+
+  private replaceAllLayers(
+    transformLayer: (layer: Layer) => { width: number; height: number; buffer?: PixelBuffer; canvas?: HTMLCanvasElement },
+    nextWidth: number,
+    nextHeight: number
+  ) {
+    const nextLayers: Layer[] = [];
+    for (const layer of this.layers) {
+      const result = transformLayer(layer);
+      const next = this.makeLayer(result.width, result.height, { id: layer.id, name: layer.name });
+      next.visible = layer.visible;
+      next.opacity = layer.opacity;
+      if (result.canvas) {
+        next.ctx.drawImage(result.canvas, 0, 0);
+      } else if (result.buffer) {
+        this.writePixels(next.ctx, result.buffer);
+      }
+      nextLayers.push(next);
+    }
+    this.layers = nextLayers;
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.checker = null;
+  }
+
+  flip(axis: 'horizontal' | 'vertical'): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    const selected = this.hasSelection();
+    if (selected) {
+      const rect = this.consumeSelectionBounds();
+      if (!rect) return false;
+      const block = this.activeLayer.ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
+      const source: PixelBuffer = { width: rect.w, height: rect.h, data: block.data };
+      const flipped = flipPixels(source, axis);
+      this.fillRegion(rect.x, rect.y, rect.w, rect.h);
+      this.writePixels(this.activeLayer.ctx, flipped, rect.x, rect.y);
+      this.setMarquee({ x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      this.pushHistory();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return true;
+    }
+    if (this.floating) {
+      // Defensive fallback: no marquee state but floating pixels exist.
+      this.consumeSelectionBounds();
+    }
+    const buffers = this.layers.map((layer) => ({ layer, pixels: this.readPixels(layer.canvas) }));
+    this.replaceAllLayers(
+      (layer) => {
+        const entry = buffers.find((b) => b.layer.id === layer.id);
+        const source = entry?.pixels ?? { width: this.width, height: this.height, data: new Uint8ClampedArray(this.width * this.height * 4) };
+        return { width: this.width, height: this.height, buffer: flipPixels(source, axis) };
+      },
+      this.width,
+      this.height
+    );
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  rotate90(direction: 'cw' | 'ccw'): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    const clockwise = direction === 'cw';
+    const selected = this.hasSelection();
+    if (selected) {
+      const rect = this.consumeSelectionBounds();
+      if (!rect) return false;
+      const block = this.activeLayer.ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
+      const source: PixelBuffer = { width: rect.w, height: rect.h, data: block.data };
+      const rotated = rotate90Pixels(source, clockwise);
+      this.fillRegion(rect.x, rect.y, rect.w, rect.h);
+      const nx = Math.round(rect.x + rect.w / 2 - rotated.width / 2);
+      const ny = Math.round(rect.y + rect.h / 2 - rotated.height / 2);
+      const clipped: Rect = {
+        x: Math.max(0, nx),
+        y: Math.max(0, ny),
+        w: 0,
+        h: 0,
+      };
+      // Draw the rotated block, clipping to the canvas, then select its visible bounds.
+      const drawX = Math.max(0, nx);
+      const drawY = Math.max(0, ny);
+      const cropLeft = drawX - nx;
+      const cropTop = drawY - ny;
+      const visibleW = Math.min(rotated.width - cropLeft, this.width - drawX);
+      const visibleH = Math.min(rotated.height - cropTop, this.height - drawY);
+      if (visibleW > 0 && visibleH > 0) {
+        const cropped = new Uint8ClampedArray(visibleW * visibleH * 4);
+        for (let y = 0; y < visibleH; y++) {
+          const srcStart = ((y + cropTop) * rotated.width + cropLeft) * 4;
+          cropped.set(rotated.data.subarray(srcStart, srcStart + visibleW * 4), y * visibleW * 4);
+        }
+        this.writePixels(this.activeLayer.ctx, { width: visibleW, height: visibleH, data: cropped }, drawX, drawY);
+        clipped.w = visibleW;
+        clipped.h = visibleH;
+      } else {
+        clipped.x = clamp(nx, 0, this.width);
+        clipped.y = clamp(ny, 0, this.height);
+      }
+      this.setMarquee(clipped);
+      this.pushHistory();
+      this.updateCursorCss();
+      this.requestRender();
+      this.emit();
+      return true;
+    }
+    const buffers = this.layers.map((layer) => ({ layer, pixels: this.readPixels(layer.canvas) }));
+    const nextWidth = this.height;
+    const nextHeight = this.width;
+    this.replaceAllLayers(
+      (layer) => {
+        const entry = buffers.find((b) => b.layer.id === layer.id);
+        const source = entry?.pixels ?? { width: this.width, height: this.height, data: new Uint8ClampedArray(this.width * this.height * 4) };
+        return { width: nextWidth, height: nextHeight, buffer: rotate90Pixels(source, clockwise) };
+      },
+      nextWidth,
+      nextHeight
+    );
+    this.pushHistory();
+    this.fitMode = true;
+    this.fitMaxZoom = 1;
+    if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  cropToSelection(): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    if (!this.hasSelection() && !this.selRect && !this.transform) return false;
+    const rect = this.consumeSelectionBounds();
+    if (!rect) return false;
+    const buffers = this.layers.map((layer) => ({ layer, pixels: this.readPixels(layer.canvas) }));
+    const nextLayers: Layer[] = [];
+    for (const layer of this.layers) {
+      const source = buffers.find((b) => b.layer.id === layer.id)!.pixels;
+      const cropped = new Uint8ClampedArray(rect.w * rect.h * 4);
+      for (let y = 0; y < rect.h; y++) {
+        const srcStart = ((rect.y + y) * source.width + rect.x) * 4;
+        cropped.set(source.data.subarray(srcStart, srcStart + rect.w * 4), y * rect.w * 4);
+      }
+      const next = this.makeLayer(rect.w, rect.h, { id: layer.id, name: layer.name });
+      next.visible = layer.visible;
+      next.opacity = layer.opacity;
+      this.writePixels(next.ctx, { width: rect.w, height: rect.h, data: cropped });
+      nextLayers.push(next);
+    }
+    this.layers = nextLayers;
+    this.width = rect.w;
+    this.height = rect.h;
+    this.checker = null;
+    this.resetSelectionState();
+    this.pushHistory();
+    this.fitMode = true;
+    this.fitMaxZoom = 1;
+    if (this.hasLayout) this.fitToView(this.fitMaxZoom);
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -1467,9 +1838,8 @@ export class PaintEngine {
     } else if (this.tool === 'hand') {
       cursor = 'grab';
     } else if (this.tool === 'select') {
-      const visual = this.visualSelection();
       cursor =
-        visual && this.pointerInsidePaper && this.pointerDoc && pointInRect(this.pointerDoc, visual)
+        this.hasSelection() && this.pointerInsidePaper && this.pointerDoc && this.selectionContains(this.pointerDoc)
           ? 'move'
           : 'default';
     } else if (this.tool === 'text') {
@@ -1593,18 +1963,18 @@ export class PaintEngine {
   };
 
   private handleSelectDown(event: PointerEvent, doc: Point, inside: boolean) {
-    const visual = this.visualSelection();
     const point = this.clampToDoc(doc);
 
-    if (visual && inside && pointInRect(doc, visual)) {
+    if (this.hasSelection() && inside && this.selectionContains(doc)) {
       event.preventDefault();
       this.capturePointer(event.pointerId);
-      if (!this.floating) this.cutSelectionToFloating();
+      if (!this.floating) this.cutSelectionToFloating(event.altKey);
+      if (!this.transform) return;
       this.mode = {
         kind: 'move-selection',
         pointerId: event.pointerId,
         startDoc: point,
-        startOffset: { ...this.selOffset },
+        startCenter: { x: this.transform.cx, y: this.transform.cy },
         moved: false,
       };
       this.updateCursorCss();
@@ -1614,7 +1984,7 @@ export class PaintEngine {
     }
 
     // A click outside the active selection commits it first (and then starts a new marquee).
-    if (this.selRect) {
+    if (this.selRect || this.transform || this.floating) {
       if (this.floating) this.finalizeSelection();
       else this.resetSelectionState();
     }
@@ -1630,9 +2000,11 @@ export class PaintEngine {
     this.capturePointer(event.pointerId);
     this.mode = { kind: 'marquee', pointerId: event.pointerId, start: point, end: point };
     this.selRect = { x: point.x, y: point.y, w: 0, h: 0 };
-    this.selOffset = { x: 0, y: 0 };
     this.floating = null;
     this.captureBase = null;
+    this.transform = null;
+    this.transformDirty = false;
+    this.duplicateFloating = false;
     this.startAnts();
     this.updateCursorCss();
     this.requestRender();
@@ -1707,8 +2079,13 @@ export class PaintEngine {
         const point = this.clampToDoc(doc);
         const dx = Math.round(point.x - mode.startDoc.x);
         const dy = Math.round(point.y - mode.startDoc.y);
-        this.selOffset = { x: mode.startOffset.x + dx, y: mode.startOffset.y + dy };
-        if (dx !== 0 || dy !== 0) mode.moved = true;
+        if (this.transform) {
+          this.transform = { ...this.transform, cx: mode.startCenter.x + dx, cy: mode.startCenter.y + dy };
+          if (dx !== 0 || dy !== 0) {
+            mode.moved = true;
+            this.transformDirty = true;
+          }
+        }
         this.requestRender();
         this.emit();
         break;
@@ -1778,7 +2155,6 @@ export class PaintEngine {
         this.mode = { kind: 'idle' };
         if (rounded.w >= 2 && rounded.h >= 2) {
           this.selRect = rounded;
-          this.selOffset = { x: 0, y: 0 };
           this.startAnts();
         } else {
           this.resetSelectionState();
@@ -2105,15 +2481,14 @@ export class PaintEngine {
     ctx.imageSmoothingQuality = this.zoom < 1 ? 'high' : 'low';
     this.drawLayers(ctx, x, y, w, h);
 
-    if (this.floating && this.selRect) {
-      ctx.imageSmoothingEnabled = this.zoom < 1;
-      ctx.drawImage(
-        this.floating,
-        x + (this.selRect.x + this.selOffset.x) * this.zoom,
-        y + (this.selRect.y + this.selOffset.y) * this.zoom,
-        this.selRect.w * this.zoom,
-        this.selRect.h * this.zoom
-      );
+    if (this.floating && this.transform) {
+      const t = this.transform;
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.translate(x + t.cx * this.zoom, y + t.cy * this.zoom);
+      if (t.angle !== 0) ctx.rotate(t.angle);
+      ctx.drawImage(this.floating, (-t.width * this.zoom) / 2, (-t.height * this.zoom) / 2, t.width * this.zoom, t.height * this.zoom);
+      ctx.restore();
     }
 
     // Live shape preview.
@@ -2138,25 +2513,6 @@ export class PaintEngine {
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
     ctx.restore();
-
-    // Marching-ants selection box.
-    const visual = this.visualSelection();
-    if (visual) {
-      const sx = x + visual.x * this.zoom;
-      const sy = y + visual.y * this.zoom;
-      const sw = visual.w * this.zoom;
-      const sh = visual.h * this.zoom;
-      ctx.save();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-      ctx.setLineDash([]);
-      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
-      ctx.strokeStyle = '#000000';
-      ctx.setLineDash([5, 5]);
-      ctx.lineDashOffset = -this.antsPhase;
-      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
-      ctx.restore();
-    }
 
     // Circular brush cursor.
     const paintTool = this.tool === 'pencil' || this.tool === 'brush' || this.tool === 'eraser';
@@ -2248,6 +2604,7 @@ export class PaintEngine {
       pngBytes: this.pngBytes,
       layers: this.layerInfos(),
       activeLayerId: this.activeLayerId,
+      selection: this.selectionInfo(),
     });
   }
 }

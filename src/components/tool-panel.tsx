@@ -27,6 +27,12 @@ type ToolPanelProps = {
   hasSelection: boolean;
   onSelectAll: () => void;
   onClearSelection: () => void;
+  onRotateCcw: () => void;
+  onRotateCw: () => void;
+  onFlipHorizontal: () => void;
+  onFlipVertical: () => void;
+  onCrop: () => void;
+  onFreeTransform: () => void;
 };
 
 export function ToolPanel(props: ToolPanelProps) {
@@ -301,9 +307,67 @@ export function ToolPanel(props: ToolPanelProps) {
             Clear area
           </button>
         </div>
+        <div class="button-row transform-row" role="group" aria-label="Transform selection or image">
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Rotate left 90° (selection or image)"
+            aria-label="Rotate left 90 degrees"
+            onClick={props.onRotateCcw}
+          >
+            <Icon name="rotate-ccw" size={15} />
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Rotate right 90° (selection or image)"
+            aria-label="Rotate right 90 degrees"
+            onClick={props.onRotateCw}
+          >
+            <Icon name="rotate-cw" size={15} />
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Flip horizontally (selection or image)"
+            aria-label="Flip horizontally"
+            onClick={props.onFlipHorizontal}
+          >
+            <Icon name="flip-horizontal" size={15} />
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Flip vertically (selection or image)"
+            aria-label="Flip vertically"
+            onClick={props.onFlipVertical}
+          >
+            <Icon name="flip-vertical" size={15} />
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Crop to selection (⌘⇧X)"
+            aria-label="Crop to selection"
+            disabled={!props.hasSelection}
+            onClick={props.onCrop}
+          >
+            <Icon name="crop" size={15} />
+          </button>
+          <button
+            type="button"
+            class="btn btn-soft btn-small icon-only"
+            title="Free transform active layer (Shift+T) — drag handles to rotate/scale"
+            aria-label="Free transform"
+            onClick={props.onFreeTransform}
+          >
+            <Icon name="move" size={15} />
+          </button>
+        </div>
         <p class="option-hint">
-          Drag to select. Drag inside the box to move pixels. <kbd>Enter</kbd> applies,{' '}
-          <kbd>Esc</kbd> puts them back.
+          Drag inside to move · <kbd>Alt</kbd>-drag duplicates · drag handles to scale/rotate (
+          <kbd>Shift</kbd> snaps 15°) · arrows nudge · <kbd>Enter</kbd> applies · <kbd>Esc</kbd>{' '}
+          cancels.
         </p>
       </Show>
 

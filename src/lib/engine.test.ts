@@ -308,6 +308,7 @@ class FakeContext {
   setTransform() {}
   translate() {}
   scale() {}
+  rotate() {}
   setLineDash() {}
   createPattern() {
     return {};
@@ -1378,6 +1379,413 @@ describe('layers', () => {
     expect(h.state().layers[0]).toMatchObject({ name: 'Background', active: true });
     expect(h.state().background).toBe('transparent');
     expect(pixelAt(h.base(), 1, 1)[3]).toBe(0);
+    h.engine.destroy();
+  });
+});
+
+describe('direct-manipulation transform handles', () => {
+  function selectRegion(h: Harness, from: { x: number; y: number }, to: { x: number; y: number }) {
+    setTool(h, 'select');
+    drag(h, from, to);
+  }
+
+  function countColor(canvas: FakeCanvas, rgba: number[]): number {
+    let count = 0;
+    for (let i = 0; i < canvas.width * canvas.height; i++) {
+      const o = i * 4;
+      if (
+        canvas.pixels[o] === rgba[0] &&
+        canvas.pixels[o + 1] === rgba[1] &&
+        canvas.pixels[o + 2] === rgba[2] &&
+        canvas.pixels[o + 3] === rgba[3]
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  test('a marquee exposes a centred selection box to the overlay', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.state().selection).toBeNull();
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.state().hasSelection).toBe(true);
+    expect(h.state().selection).toEqual({
+      cx: 4,
+      cy: 3,
+      width: 4,
+      height: 2,
+      angle: 0,
+      lifted: false,
+    });
+    h.engine.destroy();
+  });
+
+  test('dragging inside a selection lifts it, previews live, and commits one undo step', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    const undoBefore = h.state().canUndo;
+    const redoBefore = h.state().canRedo;
+
+    pointer(h.canvas, 'pointerdown', h.clientOf(3, 3));
+    expect(h.state().selection?.lifted).toBe(true);
+    pointer(h.canvas, 'pointermove', h.clientOf(8, 3));
+    expect(h.state().selection).toMatchObject({ cx: 9, cy: 3, width: 4, height: 2, lifted: true });
+    // Preview is not a history entry yet.
+    expect(h.state().canUndo).toBe(undoBefore);
+    expect(h.state().canRedo).toBe(redoBefore);
+    pointer(h.canvas, 'pointerup', h.clientOf(8, 3));
+    expect(h.state().selection?.lifted).toBe(true);
+    expect(h.state().selection?.cx).toBe(9);
+
+    h.engine.applySelection();
+    expect(h.state().hasSelection).toBe(false);
+    expect(h.state().selection).toBeNull();
+    expect(isRed(pixelAt(h.base(), 7, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 10, 3))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 7, 2))).toBe(true);
+    h.engine.redo();
+    expect(isRed(pixelAt(h.base(), 7, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('cancelling a transform restores the lifted pixels and leaves history untouched', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(3, 3));
+    pointer(h.canvas, 'pointermove', h.clientOf(9, 5));
+    pointer(h.canvas, 'pointerup', h.clientOf(9, 5));
+    expect(h.state().canRedo).toBe(false);
+
+    h.engine.cancelSelection();
+    expect(h.state().hasSelection).toBe(false);
+    expect(h.state().selection).toBeNull();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 5, 3))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 8, 4))).toBe(true);
+    expect(h.state().canRedo).toBe(false);
+
+    // Applying an untouched lift also restores pixels without pushing a history entry.
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.engine.beginSelectionTransform()).toBe(true);
+    expect(h.state().selection?.lifted).toBe(true);
+    h.engine.applySelection();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    h.engine.undo();
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('arrow nudge lifts and moves the selection in document pixels', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.engine.nudgeSelection(1, 0)).toBe(true);
+    expect(h.state().selection).toMatchObject({ cx: 5, cy: 3, lifted: true });
+    expect(h.engine.nudgeSelection(0, 1)).toBe(true);
+    expect(h.state().selection).toMatchObject({ cx: 5, cy: 4, lifted: true });
+    h.engine.applySelection();
+    expect(isRed(pixelAt(h.base(), 3, 3))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 6, 4))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 2, 2))).toBe(true);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 6, 4))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('scaling a selection previews and commits nearest-neighbor enlarged pixels', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    expect(h.engine.beginSelectionTransform()).toBe(true);
+    h.engine.previewSelectionTransform({ cx: 4.5, cy: 4.5, width: 5, height: 5 });
+    expect(h.state().selection).toMatchObject({ cx: 4.5, cy: 4.5, width: 5, height: 5 });
+    h.engine.applySelection();
+    for (let y = 2; y <= 6; y++) {
+      for (let x = 2; x <= 6; x++) {
+        expect(isRed(pixelAt(h.base(), x, y))).toBe(true);
+      }
+    }
+    expect(isWhite(pixelAt(h.base(), 7, 7))).toBe(true);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 4, 4))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('rotating a selection on a transparent background clips cleanly and keeps exactly one copy', () => {
+    const h = setup({
+      tool: 'rect',
+      shapeStyle: 'filled',
+      color: '#ff0000',
+      background: 'transparent',
+    });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.engine.beginSelectionTransform()).toBe(true);
+    h.engine.previewSelectionTransform({ angle: Math.PI / 2 });
+    expect(h.state().selection?.angle).toBeCloseTo(Math.PI / 2, 6);
+    h.engine.applySelection();
+
+    expect(countColor(h.base(), [255, 0, 0, 255])).toBe(8);
+    for (let y = 1; y <= 4; y++) {
+      for (let x = 3; x <= 4; x++) {
+        expect(isRed(pixelAt(h.base(), x, y))).toBe(true);
+      }
+    }
+    // Cleared source area is transparent, not white, and the rotated bounds are empty outside.
+    expect(pixelAt(h.base(), 2, 2)).toEqual([0, 0, 0, 0]);
+    expect(pixelAt(h.base(), 5, 2)).toEqual([0, 0, 0, 0]);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(pixelAt(h.base(), 3, 1)).toEqual([0, 0, 0, 0]);
+    h.engine.destroy();
+  });
+
+  test('Alt-dragging a selection leaves the original pixels and stamps a duplicate', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000' });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(3, 3), { altKey: true });
+    expect(h.state().selection?.lifted).toBe(true);
+    pointer(h.canvas, 'pointermove', h.clientOf(8, 3), { altKey: true });
+    pointer(h.canvas, 'pointerup', h.clientOf(8, 3), { altKey: true });
+    h.engine.applySelection();
+
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 5, 3))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 7, 2))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 10, 3))).toBe(true);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(h.base(), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(h.base(), 7, 2))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('flipping or rotating a lifted-but-unmoved selection does not lose its pixels', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 2 }, { x: 6, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+    expect(h.engine.beginSelectionTransform()).toBe(true);
+    expect(h.state().selection?.lifted).toBe(true);
+
+    expect(h.engine.flip('horizontal')).toBe(true);
+    expect(pixelAt(h.base(), 2, 2)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(h.base(), 5, 2)).toEqual([255, 0, 0, 255]);
+    expect(h.state().selection).toMatchObject({ cx: 4, cy: 3, width: 4, height: 2, lifted: false });
+    h.engine.destroy();
+  });
+});
+
+describe('whole-image and selection operations', () => {
+  const flat = (h: Harness) =>
+    (h.engine as unknown as { flattenToCanvas(): FakeCanvas }).flattenToCanvas();
+
+  function selectRegion(h: Harness, from: { x: number; y: number }, to: { x: number; y: number }) {
+    setTool(h, 'select');
+    drag(h, from, to);
+  }
+
+  test('flip with a selection acts only on the active layer and keeps a marquee on the same area', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 8, y: 4 }); // bottom red: x 2..7
+    expect(h.engine.addLayer()).toBe(true);
+    setTool(h, 'rect', { color: '#00ff00' });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 }); // top green: x 2..3
+    selectRegion(h, { x: 2, y: 2 }, { x: 8, y: 4 });
+
+    expect(h.engine.flip('horizontal')).toBe(true);
+    expect(pixelAt(flat(h), 2, 2)).toEqual([255, 0, 0, 255]); // revealed bottom red
+    expect(pixelAt(flat(h), 7, 2)).toEqual([0, 255, 0, 255]); // moved top green
+    expect(h.state().selection).toMatchObject({ cx: 5, cy: 3, width: 6, height: 2, lifted: false });
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+
+    h.engine.undo();
+    expect(pixelAt(flat(h), 2, 2)).toEqual([0, 255, 0, 255]);
+    expect(pixelAt(flat(h), 7, 2)).toEqual([255, 0, 0, 255]);
+    h.engine.destroy();
+  });
+
+  test('flip without a selection mirrors every layer in place', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 5, y: 4 }); // red x 2..4
+    expect(h.engine.addLayer()).toBe(true);
+    const topId = h.state().layers[1].id;
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 2 }, { x: 7, y: 4 }); // blue x 4..6
+    selectRegion(h, { x: 10, y: 10 }, { x: 10, y: 10 }); // zero-size drag clears any selection
+
+    expect(h.engine.flip('horizontal')).toBe(true);
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+    expect(h.state().layers.map((l) => l.name)).toEqual(['Background', 'Layer 1']);
+    expect(h.state().activeLayerId).toBe(topId);
+
+    // Old x maps to new x = 23 - x.
+    expect(pixelAt(flat(h), 21, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 20, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 17, 2)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(flat(h), 19, 2)).toEqual([0, 0, 255, 255]); // top blue covers bottom red
+    expect(isWhite(pixelAt(flat(h), 2, 2))).toBe(true);
+
+    h.engine.undo();
+    expect(pixelAt(flat(h), 2, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 4, 2)).toEqual([0, 0, 255, 255]);
+    expect(h.state().layers).toHaveLength(2);
+    h.engine.destroy();
+  });
+
+  test('rotate with a selection rotates only that block and moves the marquee', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 6, y: 4 }); // red x 2..5, y 2..3
+    setTool(h, 'rect', { color: '#00ff00' });
+    drag(h, { x: 10, y: 10 }, { x: 12, y: 12 }); // untouched green
+    selectRegion(h, { x: 2, y: 2 }, { x: 6, y: 4 });
+
+    expect(h.engine.rotate90('cw')).toBe(true);
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+    // 4x2 at (2,2) rotates to 2x4 at (3,1).
+    expect(h.state().selection).toMatchObject({ cx: 4, cy: 3, width: 2, height: 4, lifted: false });
+    for (let y = 1; y <= 4; y++) {
+      for (let x = 3; x <= 4; x++) {
+        expect(isRed(pixelAt(flat(h), x, y))).toBe(true);
+      }
+    }
+    expect(isWhite(pixelAt(flat(h), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(flat(h), 5, 2))).toBe(true);
+    expect(pixelAt(flat(h), 10, 10)).toEqual([0, 255, 0, 255]);
+
+    h.engine.undo();
+    expect(isRed(pixelAt(flat(h), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(flat(h), 3, 1))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('rotate without a selection rotates the canvas and every layer', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 5, y: 4 }); // red x 2..4, y 2..3
+    expect(h.engine.addLayer()).toBe(true);
+    const topId = h.state().layers[1].id;
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 5, y: 2 }, { x: 8, y: 4 }); // blue x 5..7, y 2..3
+    selectRegion(h, { x: 10, y: 10 }, { x: 10, y: 10 });
+
+    expect(h.engine.rotate90('ccw')).toBe(true);
+    expect(h.state().width).toBe(16);
+    expect(h.state().height).toBe(24);
+    expect(h.state().layers.map((l) => l.name)).toEqual(['Background', 'Layer 1']);
+    expect(h.state().layers[1].id).toBe(topId);
+    expect(h.state().activeLayerId).toBe(topId);
+
+    // Counter-clockwise: old (x, y) on 24x16 -> new (y, 23 - x) on 16x24.
+    expect(pixelAt(flat(h), 2, 21)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 3, 21)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 2, 17)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(flat(h), 3, 17)).toEqual([0, 0, 255, 255]);
+    expect(isWhite(pixelAt(flat(h), 21, 2))).toBe(true);
+
+    h.engine.undo();
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+    expect(pixelAt(flat(h), 2, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 5, 2)).toEqual([0, 0, 255, 255]);
+    expect(h.state().layers).toHaveLength(2);
+    h.engine.destroy();
+  });
+
+  test('crop trims the canvas to the selection while preserving layers', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 }); // red x 2..3, y 2..3
+    expect(h.engine.addLayer()).toBe(true);
+    const topId = h.state().layers[1].id;
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 2 }, { x: 6, y: 4 }); // blue x 4..5, y 2..3
+    selectRegion(h, { x: 3, y: 3 }, { x: 9, y: 8 }); // w 6, h 5
+
+    expect(h.engine.cropToSelection()).toBe(true);
+    expect(h.state().width).toBe(6);
+    expect(h.state().height).toBe(5);
+    expect(h.state().layers.map((l) => l.name)).toEqual(['Background', 'Layer 1']);
+    expect(h.state().activeLayerId).toBe(topId);
+    expect(h.state().selection).toBeNull();
+    expect(pixelAt(flat(h), 0, 0)).toEqual([255, 0, 0, 255]); // old (3,3) bottom red
+    expect(pixelAt(flat(h), 1, 0)).toEqual([0, 0, 255, 255]); // old (4,3) top blue
+    expect(pixelAt(flat(h), 2, 0)).toEqual([0, 0, 255, 255]);
+    expect(isWhite(pixelAt(flat(h), 0, 1))).toBe(true);
+
+    h.engine.undo();
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+    expect(pixelAt(flat(h), 2, 2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(flat(h), 4, 3)).toEqual([0, 0, 255, 255]);
+    h.engine.destroy();
+  });
+
+  test('crop after a pending move stamps the transform and crops to its bounds in one step', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    selectRegion(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    expect(h.engine.beginSelectionTransform()).toBe(true);
+    h.engine.previewSelectionTransform({ cx: 9, cy: 7 });
+    expect(h.engine.cropToSelection()).toBe(true);
+    expect(h.state().width).toBe(2);
+    expect(h.state().height).toBe(2);
+    expect(h.state().selection).toBeNull();
+    expect(isRed(pixelAt(h.base(), 0, 0))).toBe(true);
+    expect(isRed(pixelAt(h.base(), 1, 1))).toBe(true);
+
+    h.engine.undo();
+    expect(h.state().width).toBe(24);
+    expect(h.state().height).toBe(16);
+    expect(isRed(pixelAt(flat(h), 2, 2))).toBe(true);
+    expect(isWhite(pixelAt(flat(h), 8, 6))).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('free transform edits only the active layer and can be cancelled', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 16 });
+    drag(h, { x: 2, y: 2 }, { x: 4, y: 4 });
+    expect(h.engine.addLayer()).toBe(true);
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 10, y: 10 }, { x: 12, y: 12 });
+
+    expect(h.engine.startFreeTransform()).toBe(true);
+    expect(h.state().selection).toMatchObject({ cx: 12, cy: 8, width: 24, height: 16, lifted: true });
+    h.engine.previewSelectionTransform({ angle: Math.PI });
+    h.engine.applySelection();
+
+    // The top blue layer rotates 180° within the canvas; the bottom red layer stays put.
+    expect(pixelAt(flat(h), 12, 4)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(flat(h), 13, 5)).toEqual([0, 0, 255, 255]);
+    expect(isWhite(pixelAt(flat(h), 10, 10))).toBe(true);
+    expect(pixelAt(flat(h), 2, 2)).toEqual([255, 0, 0, 255]);
+
+    h.engine.undo();
+    expect(pixelAt(flat(h), 10, 10)).toEqual([0, 0, 255, 255]);
+    expect(isWhite(pixelAt(flat(h), 12, 4))).toBe(true);
+
+    expect(h.engine.startFreeTransform()).toBe(true);
+    h.engine.previewSelectionTransform({ angle: Math.PI / 2 });
+    h.engine.cancelSelection();
+    expect(h.state().hasSelection).toBe(false);
+    expect(pixelAt(flat(h), 10, 10)).toEqual([0, 0, 255, 255]);
     h.engine.destroy();
   });
 });

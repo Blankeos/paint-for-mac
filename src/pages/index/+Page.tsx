@@ -5,6 +5,7 @@ import { ShortcutsDialog } from '@/components/shortcuts-dialog';
 import { ToolPanel } from '@/components/tool-panel';
 import { PaintRibbon } from '@/components/paint-ribbon';
 import { LayersPanel } from '@/components/layers-panel';
+import { TransformOverlay } from '@/components/transform-overlay';
 import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
@@ -72,6 +73,7 @@ const INITIAL_STATE: EngineState = {
   pngBytes: null,
   layers: [],
   activeLayerId: '',
+  selection: null,
 };
 
 const TOOL_KEYS: Record<string, ToolId> = {
@@ -431,6 +433,31 @@ export default function Page() {
     }
   }
 
+  function rotateImage(direction: 'cw' | 'ccw') {
+    if (!engine) return;
+    engine.rotate90(direction);
+  }
+
+  function flipImage(axis: 'horizontal' | 'vertical') {
+    if (!engine) return;
+    engine.flip(axis);
+  }
+
+  function cropToSelection() {
+    if (!engine) return;
+    if (!engine.cropToSelection()) {
+      showToast('Select an area first with the Select tool (V), then crop.', 'info');
+    }
+  }
+
+  function freeTransform() {
+    if (!engine) return;
+    if (tool() !== 'select') selectTool('select');
+    if (!engine.startFreeTransform()) {
+      showToast('Nothing to transform on this layer.', 'info');
+    }
+  }
+
   function requestReplace(copy: ReplaceCopy, action: () => void) {
     if (!state().dirty) {
       action();
@@ -654,6 +681,11 @@ export default function Page() {
         void cutSelection();
         return;
       }
+      if (key === 'x' && event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        cropToSelection();
+        return;
+      }
       if (key === 'v') {
         // Let the browser's native paste event deliver the image.
         return;
@@ -710,6 +742,20 @@ export default function Page() {
 
     const interactive = isInteractiveTarget(event.target);
 
+    if (
+      ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) &&
+      state().hasSelection &&
+      !(event.target instanceof Element &&
+        event.target.closest('.layers-panel, .menu-drop, .rotate-handle, input, textarea, select, [contenteditable="true"]'))
+    ) {
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+      const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+      engine?.nudgeSelection(dx, dy);
+      return;
+    }
+
     if (event.code === 'Space') {
       if (interactive) return;
       event.preventDefault();
@@ -747,6 +793,12 @@ export default function Page() {
     if (!interactive && event.shiftKey && key === 'd') {
       event.preventDefault();
       toggleTheme();
+      return;
+    }
+
+    if (event.shiftKey && key === 't') {
+      event.preventDefault();
+      freeTransform();
       return;
     }
 
@@ -1169,6 +1221,13 @@ export default function Page() {
           layersOpen={layersOpen()}
           layerCount={state().layers.length}
           onToggleLayers={toggleLayers}
+          transforming={Boolean(state().selection?.lifted)}
+          onRotateCcw={() => rotateImage('ccw')}
+          onRotateCw={() => rotateImage('cw')}
+          onFlipHorizontal={() => flipImage('horizontal')}
+          onFlipVertical={() => flipImage('vertical')}
+          onCrop={cropToSelection}
+          onFreeTransform={freeTransform}
         />
 
         <div class="options-bar" aria-label="Tool options">
@@ -1187,6 +1246,12 @@ export default function Page() {
             hasSelection={state().hasSelection}
             onSelectAll={selectAll}
             onClearSelection={() => clearSelectedPixels(false)}
+            onRotateCcw={() => rotateImage('ccw')}
+            onRotateCw={() => rotateImage('cw')}
+            onFlipHorizontal={() => flipImage('horizontal')}
+            onFlipVertical={() => flipImage('vertical')}
+            onCrop={cropToSelection}
+            onFreeTransform={freeTransform}
           />
         </div>
       </header>
@@ -1199,6 +1264,19 @@ export default function Page() {
             role="img"
             tabindex="0"
             aria-label={`Drawing canvas, ${state().width} by ${state().height} pixels. Use the toolbar and keyboard shortcuts to paint; hold Space and drag to pan.`}
+          />
+
+          <TransformOverlay
+            selection={state().selection}
+            zoom={state().zoom}
+            panX={state().panX}
+            panY={state().panY}
+            onBegin={(duplicate) => engine?.beginSelectionTransform({ duplicate }) ?? false}
+            onPreview={(patch) => {
+              engine?.previewSelectionTransform(patch);
+            }}
+            onApply={() => engine?.applySelection()}
+            onCancel={() => engine?.cancelSelection()}
           />
 
           <Show when={textSession()} keyed>

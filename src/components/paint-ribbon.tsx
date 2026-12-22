@@ -44,6 +44,13 @@ type Props = {
   layersOpen: boolean;
   layerCount: number;
   onToggleLayers: () => void;
+  transforming: boolean;
+  onRotateCcw: () => void;
+  onRotateCw: () => void;
+  onFlipHorizontal: () => void;
+  onFlipVertical: () => void;
+  onCrop: () => void;
+  onFreeTransform: () => void;
 };
 
 export function PaintRibbon(props: Props) {
@@ -153,6 +160,71 @@ export function PaintRibbon(props: Props) {
           </>
         )}
       </For>
+
+      <span class="ribbon-sep" aria-hidden="true" />
+
+      <div class="ribbon-group transform-group">
+        <div class="ribbon-grid cols-3">
+          <button
+            type="button"
+            class="ribbon-tool"
+            title={props.hasSelection ? 'Rotate selection left (90°)' : 'Rotate image left (90°)'}
+            aria-label={props.hasSelection ? 'Rotate selection left' : 'Rotate image left'}
+            onClick={props.onRotateCcw}
+          >
+            <Icon name="rotate-ccw" size={18} />
+          </button>
+          <button
+            type="button"
+            class="ribbon-tool"
+            title={props.hasSelection ? 'Rotate selection right (90°)' : 'Rotate image right (90°)'}
+            aria-label={props.hasSelection ? 'Rotate selection right' : 'Rotate image right'}
+            onClick={props.onRotateCw}
+          >
+            <Icon name="rotate-cw" size={18} />
+          </button>
+          <button
+            type="button"
+            class="ribbon-tool"
+            title={props.hasSelection ? 'Flip selection horizontally' : 'Flip image horizontally'}
+            aria-label={props.hasSelection ? 'Flip selection horizontally' : 'Flip image horizontally'}
+            onClick={props.onFlipHorizontal}
+          >
+            <Icon name="flip-horizontal" size={18} />
+          </button>
+          <button
+            type="button"
+            class="ribbon-tool"
+            title={props.hasSelection ? 'Flip selection vertically' : 'Flip image vertically'}
+            aria-label={props.hasSelection ? 'Flip selection vertically' : 'Flip image vertically'}
+            onClick={props.onFlipVertical}
+          >
+            <Icon name="flip-vertical" size={18} />
+          </button>
+          <button
+            type="button"
+            class="ribbon-tool"
+            title={props.hasSelection ? 'Crop to selection (⌘⇧X)' : 'Crop to selection — select an area first'}
+            aria-label="Crop to selection"
+            disabled={!props.hasSelection}
+            onClick={props.onCrop}
+          >
+            <Icon name="crop" size={18} />
+          </button>
+          <button
+            type="button"
+            class="ribbon-tool"
+            classList={{ active: props.transforming }}
+            title="Free transform selection or active layer (Shift+T) — drag handles to rotate/scale"
+            aria-label="Free transform"
+            aria-pressed={props.transforming}
+            onClick={props.onFreeTransform}
+          >
+            <Icon name="move" size={18} />
+          </button>
+        </div>
+        <span class="ribbon-label">Transform</span>
+      </div>
 
       <span class="ribbon-sep" aria-hidden="true" />
 
