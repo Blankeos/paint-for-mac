@@ -65,8 +65,9 @@ export function ToolPanel(props: ToolPanelProps) {
 
   return (
     <section
-      class="panel-section"
+      class="panel-section tool-options"
       aria-labelledby="tool-heading"
+      title={meta().description}
       onKeyDown={containActivationKey}
       onKeyUp={containActivationKey}
     >

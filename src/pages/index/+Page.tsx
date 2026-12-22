@@ -35,10 +35,12 @@ import {
 } from '@/lib/paint';
 import { loadPrefs, savePrefs } from '@/lib/prefs';
 import { DEFAULT_COLOR, DEFAULT_FILL_TOLERANCE, DEFAULT_SIZES, TOOL_BY_ID, toolSupportsSize } from '@/lib/tools';
-import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 
 type DialogKind = 'new' | 'resize' | 'shortcuts' | null;
 type Theme = 'light' | 'dark';
+type MenuItem = { label?: string; acc?: string; run?: () => void; disabled?: () => boolean; sep?: boolean };
+type MenuDef = { id: string; label: string; items: MenuItem[] };
 const DEFAULT_SECONDARY_COLOR = '#ffffff';
 
 type ToastState = { id: number; message: string; tone: ToastTone };
@@ -151,6 +153,7 @@ export default function Page() {
   let fileInputRef!: HTMLInputElement;
   let textAreaRef: HTMLTextAreaElement | undefined;
   let textMirrorRef: HTMLSpanElement | undefined;
+  let menubarRef: HTMLDivElement | undefined;
   let textSessionId = 0;
   let finishingText = false;
   let engine: PaintEngine | undefined;
@@ -181,6 +184,7 @@ export default function Page() {
   const [isMac, setIsMac] = createSignal(false);
 
   const [dialog, setDialog] = createSignal<DialogKind>(null);
+  const [menuOpen, setMenuOpen] = createSignal<string | null>(null);
   const [confirmRequest, setConfirmRequest] = createSignal<ConfirmRequest | null>(null);
   const [toast, setToast] = createSignal<ToastState | null>(null);
   const [dropping, setDropping] = createSignal(false);
@@ -597,8 +601,21 @@ export default function Page() {
     }
   }
 
+  function handleMenuPointerDown(event: PointerEvent) {
+    if (!menuOpen()) return;
+    const target = event.target as Node | null;
+    if (menubarRef && target && !menubarRef.contains(target)) setMenuOpen(null);
+  }
+
+  function handleMenuKeyDown(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || !menuOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setMenuOpen(null);
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
-    if (dialog() || confirmRequest()) return;
+    if (dialog() || confirmRequest() || menuOpen()) return;
     if (isEditableTarget(event.target)) return;
 
     const mod = isMac() ? event.metaKey : event.ctrlKey;
@@ -897,6 +914,8 @@ export default function Page() {
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('paste', handlePasteEvent);
     window.addEventListener('blur', handleWindowBlur);
+    document.addEventListener('pointerdown', handleMenuPointerDown, true);
+    document.addEventListener('keydown', handleMenuKeyDown, true);
 
     if (isTauriRuntime()) {
       void import('@tauri-apps/api/event')
@@ -920,10 +939,84 @@ export default function Page() {
     window.removeEventListener('keyup', handleKeyUp);
     window.removeEventListener('paste', handlePasteEvent);
     window.removeEventListener('blur', handleWindowBlur);
+    document.removeEventListener('pointerdown', handleMenuPointerDown, true);
+    document.removeEventListener('keydown', handleMenuKeyDown, true);
     if (toastTimer) clearTimeout(toastTimer);
     engine?.destroy();
     engine = undefined;
   });
+
+  const menus = (): MenuDef[] => [
+    {
+      id: 'file',
+      label: 'File',
+      items: [
+        { label: 'New', acc: combo('N'), run: () => setDialog('new') },
+        { label: 'Open…', acc: combo('O'), run: openFilePicker },
+        { sep: true },
+        { label: 'Export PNG…', acc: combo('S'), run: () => void exportPng() },
+      ],
+    },
+    {
+      id: 'edit',
+      label: 'Edit',
+      items: [
+        { label: 'Undo', acc: combo('Z'), run: undo, disabled: () => !state().canUndo },
+        { label: 'Redo', acc: `${modKey()}⇧Z`, run: redo, disabled: () => !state().canRedo },
+        { sep: true },
+        { label: 'Cut', acc: combo('X'), run: () => void cutSelection() },
+        { label: 'Copy', acc: combo('C'), run: () => void copyImage() },
+        { label: 'Paste', acc: combo('V'), run: () => void pasteFromClipboard() },
+        { sep: true },
+        { label: 'Select All', acc: combo('A'), run: selectAll },
+        {
+          label: 'Clear Selection',
+          acc: 'Delete',
+          run: () => clearSelectedPixels(false),
+          disabled: () => !state().hasSelection,
+        },
+      ],
+    },
+    {
+      id: 'view',
+      label: 'View',
+      items: [
+        { label: 'Zoom In', acc: combo('+'), run: zoomIn },
+        { label: 'Zoom Out', acc: combo('−'), run: zoomOut },
+        { label: 'Actual Size', acc: combo('1'), run: actualSize },
+        { label: 'Fit to Window', acc: combo('0'), run: fitCanvas },
+        { sep: true },
+        { label: theme() === 'dark' ? 'Light Mode' : 'Dark Mode', acc: 'Shift+D', run: toggleTheme },
+      ],
+    },
+    {
+      id: 'image',
+      label: 'Image',
+      items: [
+        { label: 'Resize Canvas…', run: () => setDialog('resize') },
+        { label: 'Clear Canvas', run: clearCanvas },
+      ],
+    },
+    {
+      id: 'colors',
+      label: 'Colors',
+      items: [
+        { label: 'Swap Colors', acc: 'X', run: swapColors },
+        {
+          label: 'Reset to Black & White',
+          run: () => {
+            applyColor('#000000', { recent: false });
+            applySecondaryColor('#ffffff', { recent: false });
+          },
+        },
+      ],
+    },
+    {
+      id: 'help',
+      label: 'Help',
+      items: [{ label: 'Keyboard Shortcuts', acc: '?', run: () => setDialog('shortcuts') }],
+    },
+  ];
 
   return (
     <div
@@ -934,184 +1027,239 @@ export default function Page() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <header class="topbar" aria-label="Document and actions">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <Icon name="brush" size={17} strokeWidth={2} />
-          </span>
-          <h1 class="brand-text">
-            <span class="brand-name">Paint</span>
-            <span class="brand-sub">for Mac</span>
-          </h1>
+      <header class="classic-top">
+        <div class="classic-menubar" ref={menubarRef}>
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <Icon name="brush" size={14} strokeWidth={2} />
+            </span>
+            <h1 class="brand-text">
+              <span class="brand-name">Paint</span>
+              <span class="brand-sub">for Mac</span>
+            </h1>
+          </div>
+
+          <nav class="classic-menus" aria-label="Application menu">
+            <For each={menus()}>
+              {(menu) => (
+                <div class="menu-root">
+                  <button
+                    type="button"
+                    class="menu-trigger"
+                    classList={{ open: menuOpen() === menu.id }}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen() === menu.id}
+                    onClick={() => setMenuOpen(menuOpen() === menu.id ? null : menu.id)}
+                    onPointerEnter={() => {
+                      if (menuOpen()) setMenuOpen(menu.id);
+                    }}
+                  >
+                    {menu.label}
+                  </button>
+                  <Show when={menuOpen() === menu.id}>
+                    <div class="menu-drop" role="menu" aria-label={`${menu.label} menu`}>
+                      <For each={menu.items}>
+                        {(item) =>
+                          item.sep ? (
+                            <div class="menu-sep" role="separator" />
+                          ) : (
+                            <button
+                              type="button"
+                              class="menu-item"
+                              role="menuitem"
+                              disabled={item.disabled?.()}
+                              onClick={() => {
+                                setMenuOpen(null);
+                                item.run?.();
+                              }}
+                            >
+                              <span>{item.label}</span>
+                              <span class="menu-acc">{item.acc ?? ''}</span>
+                            </button>
+                          )
+                        }
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </nav>
+
+          <span class="topbar-spacer" />
+
+          <div class="doc-title" title={state().docName}>
+            <span class="doc-name">{state().docName}</span>
+            <span class="dirty-dot" classList={{ on: state().dirty }} aria-hidden="true" />
+            <span class="sr-only">{state().dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
+          </div>
         </div>
 
-        <span class="topbar-divider" aria-hidden="true" />
+        <div class="classic-toolbar" role="toolbar" aria-label="Paint toolbar">
+          <div class="tb-group" role="group" aria-label="File">
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={`New canvas (${combo('N')})`}
+              title={`New canvas (${combo('N')})`}
+              onClick={() => setDialog('new')}
+            >
+              <Icon name="new" size={17} />
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={`Open image (${combo('O')})`}
+              title={`Open image (${combo('O')})`}
+              onClick={openFilePicker}
+            >
+              <Icon name="folder" size={17} />
+              <span>Open</span>
+            </button>
+            <button
+              type="button"
+              class="tb-btn tb-save"
+              aria-label={`Export PNG (${combo('S')})`}
+              title={`Export PNG (${combo('S')})`}
+              onClick={() => void exportPng()}
+            >
+              <Icon name="download" size={16} />
+              <span>Save PNG</span>
+            </button>
+          </div>
 
-        <div class="topbar-group" role="group" aria-label="History">
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={`Undo (${combo('Z')})`}
-            disabled={!state().canUndo}
-            onClick={undo}
-          >
-            <Icon name="undo" size={19} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              Undo <kbd>{modKey()}</kbd>
-              <kbd>Z</kbd>
-            </span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={`Redo (${combo('Shift+Z')})`}
-            disabled={!state().canRedo}
-            onClick={redo}
-          >
-            <Icon name="redo" size={19} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              Redo <kbd>{modKey()}</kbd>
-              <kbd>⇧</kbd>
-              <kbd>Z</kbd>
-            </span>
-          </button>
-        </div>
+          <span class="tb-sep" aria-hidden="true" />
 
-        <div class="doc-title" title={state().docName}>
-          <span class="doc-name">{state().docName}</span>
-          <span
-            class="dirty-dot"
-            classList={{ on: state().dirty }}
-            aria-hidden="true"
-            title={state().dirty ? 'Unsaved changes' : 'No unsaved changes'}
-          />
-          <span class="sr-only">{state().dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
-        </div>
+          <div class="tb-group" role="group" aria-label="Clipboard">
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={
+                state().hasSelection ? `Copy selection (${combo('C')})` : `Copy image (${combo('C')})`
+              }
+              title={`${state().hasSelection ? 'Copy selection' : 'Copy image'} (${combo('C')})`}
+              onClick={() => void copyImage()}
+            >
+              <Icon name="copy" size={17} />
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={`Paste image (${combo('V')})`}
+              title={`Paste image (${combo('V')})`}
+              onClick={() => void pasteFromClipboard()}
+            >
+              <Icon name="clipboard" size={17} />
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label="Clear canvas"
+              title="Clear canvas"
+              onClick={clearCanvas}
+            >
+              <Icon name="trash" size={17} />
+            </button>
+          </div>
 
-        <span class="topbar-spacer" />
+          <span class="tb-sep" aria-hidden="true" />
 
-        <div class="zoom-group" role="group" aria-label="Zoom">
-          <button
-            type="button"
-            class="icon-btn icon-btn-compact"
-            aria-label="Zoom out"
-            title={`Zoom out (${combo('−')})`}
-            disabled={state().zoom <= 0.0501}
-            onClick={zoomOut}
-          >
-            <Icon name="zoom-out" size={17} />
-          </button>
-          <button
-            type="button"
-            class="zoom-value"
-            aria-label={`Zoom to 100% (currently ${Math.round(state().zoom * 100)}%)`}
-            title={`Zoom to 100% (${combo('1')})`}
-            onClick={actualSize}
-          >
-            {Math.round(state().zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            class="icon-btn icon-btn-compact"
-            aria-label="Zoom in"
-            title={`Zoom in (${combo('+')})`}
-            disabled={state().zoom >= 31.99}
-            onClick={zoomIn}
-          >
-            <Icon name="zoom-in" size={17} />
-          </button>
-          <button
-            type="button"
-            class="icon-btn icon-btn-compact"
-            aria-label="Fit canvas to window"
-            title={`Fit canvas to window (${combo('0')})`}
-            onClick={fitCanvas}
-          >
-            <Icon name="fit" size={16} />
-          </button>
-        </div>
+          <div class="tb-group" role="group" aria-label="History">
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={`Undo (${combo('Z')})`}
+              title={`Undo (${combo('Z')})`}
+              disabled={!state().canUndo}
+              onClick={undo}
+            >
+              <Icon name="undo" size={17} />
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label={`Redo (${combo('Shift+Z')})`}
+              title={`Redo (${combo('Shift+Z')})`}
+              disabled={!state().canRedo}
+              onClick={redo}
+            >
+              <Icon name="redo" size={17} />
+            </button>
+          </div>
 
-        <span class="topbar-divider" aria-hidden="true" />
+          <span class="tb-sep" aria-hidden="true" />
 
-        <div class="topbar-group file-group" role="group" aria-label="File and clipboard">
+          <div class="tb-group tb-zoom" role="group" aria-label="Zoom">
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label="Zoom out"
+              title={`Zoom out (${combo('−')})`}
+              disabled={state().zoom <= 0.0501}
+              onClick={zoomOut}
+            >
+              <Icon name="zoom-out" size={16} />
+            </button>
+            <button
+              type="button"
+              class="tb-zoom-value"
+              aria-label={`Zoom to 100% (currently ${Math.round(state().zoom * 100)}%)`}
+              title={`Zoom to 100% (${combo('1')})`}
+              onClick={actualSize}
+            >
+              {Math.round(state().zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label="Zoom in"
+              title={`Zoom in (${combo('+')})`}
+              disabled={state().zoom >= 31.99}
+              onClick={zoomIn}
+            >
+              <Icon name="zoom-in" size={16} />
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              aria-label="Fit canvas to window"
+              title={`Fit canvas to window (${combo('0')})`}
+              onClick={fitCanvas}
+            >
+              <Icon name="fit" size={15} />
+            </button>
+          </div>
+
+          <span class="topbar-spacer" />
+
           <button
             type="button"
-            class="icon-btn"
-            aria-label={`New canvas (${combo('N')})`}
-            onClick={() => setDialog('new')}
-          >
-            <Icon name="new" size={18} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              New canvas <kbd>{modKey()}</kbd>
-              <kbd>N</kbd>
-            </span>
-          </button>
-          <button
-            type="button"
-            class="btn btn-quiet"
-            aria-label={`Open image (${combo('O')})`}
-            title={`Open image (${combo('O')})`}
-            onClick={openFilePicker}
-          >
-            <Icon name="folder" size={18} />
-            <span>Open</span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={
-              state().hasSelection ? `Copy selection (${combo('C')})` : `Copy image (${combo('C')})`
-            }
-            onClick={() => void copyImage()}
-          >
-            <Icon name="copy" size={18} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              {state().hasSelection ? 'Copy selection' : 'Copy image'} <kbd>{modKey()}</kbd>
-              <kbd>C</kbd>
-            </span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={`Paste image (${combo('V')})`}
-            onClick={() => void pasteFromClipboard()}
-          >
-            <Icon name="clipboard" size={18} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              Paste image <kbd>{modKey()}</kbd>
-              <kbd>V</kbd>
-            </span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Clear canvas"
-            onClick={clearCanvas}
-          >
-            <Icon name="trash" size={18} />
-            <span class="tooltip tooltip-bottom" aria-hidden="true">
-              Clear canvas
-            </span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn theme-toggle"
+            class="tb-btn theme-toggle"
             aria-label={theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             title={`Switch to ${theme() === 'dark' ? 'light' : 'dark'} mode (Shift+D)`}
             onClick={toggleTheme}
           >
-            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} size={18} />
+            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} size={16} />
           </button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            aria-label={`Export PNG (${combo('S')})`}
-            title={`Export PNG (${combo('S')})`}
-            onClick={() => void exportPng()}
-          >
-            <Icon name="download" size={17} />
-            <span>Export PNG</span>
-          </button>
+        </div>
+
+        <div class="options-bar" aria-label="Tool options">
+          <ToolPanel
+            tool={tool()}
+            color={color()}
+            size={currentSize()}
+            onSize={updateToolSize}
+            shapeStyle={shapeStyle()}
+            onShapeStyle={setShapeStyle}
+            fillTolerance={fillTolerance()}
+            onFillTolerance={setFillTolerance}
+            textOptions={textOptions()}
+            onTextOptions={updateTextOptions}
+            modKey={modKey()}
+            hasSelection={state().hasSelection}
+            onSelectAll={selectAll}
+            onClearSelection={() => clearSelectedPixels(false)}
+          />
         </div>
       </header>
 
@@ -1170,15 +1318,6 @@ export default function Page() {
             }}
           </Show>
 
-          <Show when={!state().dirty && !state().hasSelection}>
-            <div class="canvas-hint" aria-hidden="true">
-              <Icon name="sparkle" size={14} />
-              <span>
-                Pick a tool and start painting — hold <kbd>Space</kbd> to pan, scroll to zoom
-              </span>
-            </div>
-          </Show>
-
           <Show when={dropping()}>
             <div class="drop-overlay" aria-hidden="true">
               <div class="drop-card">
@@ -1208,45 +1347,17 @@ export default function Page() {
             )}
           </Show>
         </main>
+      </div>
 
-        <aside class="inspector" aria-label="Color and tool options">
-          <ColorPanel
-            color={color()}
-            secondary={secondaryColor()}
-            recent={recent()}
-            onPick={(hex) => applyColor(hex)}
-            onSecondaryPick={(hex) => applySecondaryColor(hex)}
-            onSwap={swapColors}
-          />
-
-          <div class="panel-rule" aria-hidden="true" />
-
-          <ToolPanel
-            tool={tool()}
-            color={color()}
-            size={currentSize()}
-            onSize={updateToolSize}
-            shapeStyle={shapeStyle()}
-            onShapeStyle={setShapeStyle}
-            fillTolerance={fillTolerance()}
-            onFillTolerance={setFillTolerance}
-            textOptions={textOptions()}
-            onTextOptions={updateTextOptions}
-            modKey={modKey()}
-            hasSelection={state().hasSelection}
-            onSelectAll={selectAll}
-            onClearSelection={() => clearSelectedPixels(false)}
-          />
-
-          <div class="panel-rule" aria-hidden="true" />
-
-          <div class="panel-tip">
-            <p>
-              <kbd>Space</kbd> + drag to pan · <kbd>{modKey()}</kbd>
-              <kbd>0</kbd> fit · right-click draws Color 2
-            </p>
-          </div>
-        </aside>
+      <div class="color-strip" aria-label="Colors">
+        <ColorPanel
+          color={color()}
+          secondary={secondaryColor()}
+          recent={recent()}
+          onPick={(hex) => applyColor(hex)}
+          onSecondaryPick={(hex) => applySecondaryColor(hex)}
+          onSwap={swapColors}
+        />
       </div>
 
       <footer class="statusbar">

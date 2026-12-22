@@ -23,7 +23,7 @@ It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, the class
 - **Canvas resizing** — Resize through a dialog with presets, a 3 × 3 anchor grid that preserves artwork, and validation. New canvases can start white or transparent. Resizing is undoable.
 - **View controls** — Zoom buttons and shortcuts, Fit to window, 100%, zoom at the pointer, scroll/trackpad panning, Space + drag panning, and Pan tool / middle-mouse pan.
 - **Keyboard-first workflow** — Every tool, file action, and view action has a shortcut (including size steppers, color swap and theme); press `?` or click **Shortcuts** in the status bar for the full cheat sheet. All controls have tooltips, `aria-label`s, pressed states, and visible focus rings.
-- **Classic Paint look** — Windows-style neutral chrome with Segoe-like Selawik typography, blue accent, crisp square controls, the classic 10 × 2 Paint palette, flat canvas workspace, checkered transparency, and a working light/dark mode (`Shift+D` or the top-bar moon/sun button; follows the system on first run and persists). Recent colors, secondary color and theme persist locally.
+- **Nostalgic Paint layout** — classic menu bar (File / Edit / View / Image / Colors / Help with real dropdowns), icon toolbar, two-column left toolbox, contextual tool options bar, bottom color strip with dual color wells + hex + the classic 10 × 2 Paint palette, gray canvas workspace, sunken status bar, and classic beveled buttons/dialogs. Bundled Selawik (Segoe-like) typography, checkered transparency, and light/dark mode (`Shift+D` or the toolbar moon/sun button; follows the system on first run and persists). Recent colors, secondary color and theme persist locally.
 
 ## Keyboard shortcuts
 

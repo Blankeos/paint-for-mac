@@ -1706,11 +1706,11 @@ export class PaintEngine {
     const w = this.width * this.zoom;
     const h = this.height * this.zoom;
 
-    // Paper + a crisp, native-feeling drop shadow.
+    // Classic Paint paper: flat white sheet with a hard 1px border.
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.32)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 3;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(x, y, w, h);
     ctx.restore();
@@ -1764,7 +1764,7 @@ export class PaintEngine {
 
     // Crisp hairline border around the paper.
     ctx.save();
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
     ctx.restore();
