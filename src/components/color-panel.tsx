@@ -163,6 +163,17 @@ export function ColorPanel(props: ColorPanelProps) {
         </For>
       </div>
 
+      <label class="edit-colors" title="Edit Color 1">
+        <input
+          class="native-color-input"
+          type="color"
+          value={props.color}
+          aria-label="Edit Color 1"
+          onInput={(event) => props.onPick(event.currentTarget.value)}
+        />
+        <span class="sr-only">Edit colors</span>
+      </label>
+
       <Show when={props.recent.length > 0}>
         <div class="recent-row">
           <span class="micro-label">Recent</span>

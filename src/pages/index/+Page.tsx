@@ -1,10 +1,9 @@
 import { CanvasDialog } from '@/components/canvas-dialog';
-import { ColorPanel } from '@/components/color-panel';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Icon } from '@/components/icon';
 import { ShortcutsDialog } from '@/components/shortcuts-dialog';
 import { ToolPanel } from '@/components/tool-panel';
-import { ToolRail } from '@/components/tool-rail';
+import { PaintRibbon } from '@/components/paint-ribbon';
 import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
@@ -1027,20 +1026,34 @@ export default function Page() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <header class="classic-top">
-        <div class="classic-menubar" ref={menubarRef}>
+      <header class="win-top">
+        <div class="win-titlebar">
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">
-              <Icon name="brush" size={14} strokeWidth={2} />
+              <Icon name="brush" size={15} strokeWidth={2} />
             </span>
             <h1 class="brand-text">
-              <span class="brand-name">Paint</span>
-              <span class="brand-sub">for Mac</span>
+              <span class="brand-name">{state().docName}</span>
+              <span class="brand-sub">- Paint for Mac</span>
             </h1>
+            <span class="dirty-dot" classList={{ on: state().dirty }} aria-hidden="true" />
+            <span class="sr-only">{state().dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
           </div>
+          <span class="topbar-spacer" />
+          <button
+            type="button"
+            class="win-icon-btn theme-toggle"
+            aria-label={theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={`Switch to ${theme() === 'dark' ? 'light' : 'dark'} mode (Shift+D)`}
+            onClick={toggleTheme}
+          >
+            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} size={17} />
+          </button>
+        </div>
 
+        <div class="win-commandbar">
           <nav class="classic-menus" aria-label="Application menu">
-            <For each={menus()}>
+            <For each={menus().filter((menu) => menu.id === 'file' || menu.id === 'edit' || menu.id === 'view')}>
               {(menu) => (
                 <div class="menu-root">
                   <button
@@ -1086,162 +1099,61 @@ export default function Page() {
             </For>
           </nav>
 
-          <span class="topbar-spacer" />
+          <span class="win-cmd-sep" aria-hidden="true" />
 
-          <div class="doc-title" title={state().docName}>
-            <span class="doc-name">{state().docName}</span>
-            <span class="dirty-dot" classList={{ on: state().dirty }} aria-hidden="true" />
-            <span class="sr-only">{state().dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
-          </div>
-        </div>
-
-        <div class="classic-toolbar" role="toolbar" aria-label="Paint toolbar">
-          <div class="tb-group" role="group" aria-label="File">
+          <div class="win-quick" role="group" aria-label="Quick actions">
             <button
               type="button"
-              class="tb-btn"
-              aria-label={`New canvas (${combo('N')})`}
-              title={`New canvas (${combo('N')})`}
-              onClick={() => setDialog('new')}
-            >
-              <Icon name="new" size={17} />
-            </button>
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label={`Open image (${combo('O')})`}
-              title={`Open image (${combo('O')})`}
-              onClick={openFilePicker}
-            >
-              <Icon name="folder" size={17} />
-              <span>Open</span>
-            </button>
-            <button
-              type="button"
-              class="tb-btn tb-save"
+              class="win-icon-btn"
               aria-label={`Export PNG (${combo('S')})`}
               title={`Export PNG (${combo('S')})`}
               onClick={() => void exportPng()}
             >
-              <Icon name="download" size={16} />
-              <span>Save PNG</span>
-            </button>
-          </div>
-
-          <span class="tb-sep" aria-hidden="true" />
-
-          <div class="tb-group" role="group" aria-label="Clipboard">
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label={
-                state().hasSelection ? `Copy selection (${combo('C')})` : `Copy image (${combo('C')})`
-              }
-              title={`${state().hasSelection ? 'Copy selection' : 'Copy image'} (${combo('C')})`}
-              onClick={() => void copyImage()}
-            >
-              <Icon name="copy" size={17} />
+              <Icon name="download" size={18} />
             </button>
             <button
               type="button"
-              class="tb-btn"
-              aria-label={`Paste image (${combo('V')})`}
-              title={`Paste image (${combo('V')})`}
-              onClick={() => void pasteFromClipboard()}
-            >
-              <Icon name="clipboard" size={17} />
-            </button>
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label="Clear canvas"
-              title="Clear canvas"
-              onClick={clearCanvas}
-            >
-              <Icon name="trash" size={17} />
-            </button>
-          </div>
-
-          <span class="tb-sep" aria-hidden="true" />
-
-          <div class="tb-group" role="group" aria-label="History">
-            <button
-              type="button"
-              class="tb-btn"
+              class="win-icon-btn"
               aria-label={`Undo (${combo('Z')})`}
               title={`Undo (${combo('Z')})`}
               disabled={!state().canUndo}
               onClick={undo}
             >
-              <Icon name="undo" size={17} />
+              <Icon name="undo" size={18} />
             </button>
             <button
               type="button"
-              class="tb-btn"
+              class="win-icon-btn"
               aria-label={`Redo (${combo('Shift+Z')})`}
               title={`Redo (${combo('Shift+Z')})`}
               disabled={!state().canRedo}
               onClick={redo}
             >
-              <Icon name="redo" size={17} />
-            </button>
-          </div>
-
-          <span class="tb-sep" aria-hidden="true" />
-
-          <div class="tb-group tb-zoom" role="group" aria-label="Zoom">
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label="Zoom out"
-              title={`Zoom out (${combo('−')})`}
-              disabled={state().zoom <= 0.0501}
-              onClick={zoomOut}
-            >
-              <Icon name="zoom-out" size={16} />
-            </button>
-            <button
-              type="button"
-              class="tb-zoom-value"
-              aria-label={`Zoom to 100% (currently ${Math.round(state().zoom * 100)}%)`}
-              title={`Zoom to 100% (${combo('1')})`}
-              onClick={actualSize}
-            >
-              {Math.round(state().zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label="Zoom in"
-              title={`Zoom in (${combo('+')})`}
-              disabled={state().zoom >= 31.99}
-              onClick={zoomIn}
-            >
-              <Icon name="zoom-in" size={16} />
-            </button>
-            <button
-              type="button"
-              class="tb-btn"
-              aria-label="Fit canvas to window"
-              title={`Fit canvas to window (${combo('0')})`}
-              onClick={fitCanvas}
-            >
-              <Icon name="fit" size={15} />
+              <Icon name="redo" size={18} />
             </button>
           </div>
 
           <span class="topbar-spacer" />
-
-          <button
-            type="button"
-            class="tb-btn theme-toggle"
-            aria-label={theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={`Switch to ${theme() === 'dark' ? 'light' : 'dark'} mode (Shift+D)`}
-            onClick={toggleTheme}
-          >
-            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} size={16} />
-          </button>
         </div>
+
+        <PaintRibbon
+          tool={tool()}
+          onSelectTool={selectTool}
+          hasSelection={state().hasSelection}
+          onCopy={() => void copyImage()}
+          onCut={() => void cutSelection()}
+          onPaste={() => void pasteFromClipboard()}
+          onNew={() => setDialog('new')}
+          onOpen={openFilePicker}
+          onResize={() => setDialog('resize')}
+          onClear={clearCanvas}
+          color={color()}
+          secondary={secondaryColor()}
+          recent={recent()}
+          onPick={(hex) => applyColor(hex)}
+          onSecondaryPick={(hex) => applySecondaryColor(hex)}
+          onSwap={swapColors}
+        />
 
         <div class="options-bar" aria-label="Tool options">
           <ToolPanel
@@ -1264,8 +1176,6 @@ export default function Page() {
       </header>
 
       <div class="body">
-        <ToolRail tool={tool()} onSelect={selectTool} />
-
         <main class="workspace" aria-label="Canvas workspace">
           <canvas
             ref={canvasRef}
@@ -1349,63 +1259,79 @@ export default function Page() {
         </main>
       </div>
 
-      <div class="color-strip" aria-label="Colors">
-        <ColorPanel
-          color={color()}
-          secondary={secondaryColor()}
-          recent={recent()}
-          onPick={(hex) => applyColor(hex)}
-          onSecondaryPick={(hex) => applySecondaryColor(hex)}
-          onSwap={swapColors}
-        />
-      </div>
-
-      <footer class="statusbar">
-        <div class="status-side">
-          <span class="status-dim">
-            <span class="status-dim-dot" aria-hidden="true" />
+      <footer class="win-statusbar">
+        <div class="win-status-left">
+          <span class="status-info">
+            <Icon name="resize" size={13} />
             {state().width} × {state().height} px
           </span>
-          <button
-            type="button"
-            class="status-btn"
-            aria-label="Resize canvas"
-            onClick={() => setDialog('resize')}
-          >
-            <Icon name="resize" size={13} />
-            <span>Resize</span>
-          </button>
-          <span class="status-sep" aria-hidden="true" />
-          <span class="status-coords" classList={{ empty: !state().cursor }}>
-            <Show when={state().cursor} keyed fallback={<span>X — &nbsp;Y —</span>}>
+          <span class="status-info">
+            {state().background === 'transparent' ? 'Transparent' : 'White'} background
+          </span>
+          <span class="status-info" title="Exact size of the flattened PNG export">
+            Size: {formatBytes(state().pngBytes)}
+          </span>
+          <span class="status-info status-coords" classList={{ empty: !state().cursor }}>
+            <Show when={state().cursor} keyed fallback={<span>X — Y —</span>}>
               {(cursor) => (
                 <span>
-                  X {cursor.x} &nbsp;Y {cursor.y}
+                  X {cursor.x} Y {cursor.y}
                 </span>
               )}
             </Show>
           </span>
         </div>
 
-        <div class="status-side status-right">
-          <span class="status-chip">
-            {state().background === 'transparent' ? 'Transparent' : 'White'} background
-          </span>
-          <span class="status-sep" aria-hidden="true" />
-          <span class="status-png" title="Exact size of the flattened PNG export">
-            <span class="png-badge">PNG</span>
-            {formatBytes(state().pngBytes)}
-          </span>
-          <span class="status-sep" aria-hidden="true" />
+        <div class="win-status-right">
+          <div class="win-zoom" role="group" aria-label="Zoom">
+            <button
+              type="button"
+              class="win-icon-btn small"
+              aria-label="Zoom out"
+              title={`Zoom out (${combo('−')})`}
+              disabled={state().zoom <= 0.0501}
+              onClick={zoomOut}
+            >
+              <Icon name="zoom-out" size={15} />
+            </button>
+            <button
+              type="button"
+              class="win-zoom-value"
+              aria-label={`Zoom to 100% (currently ${Math.round(state().zoom * 100)}%)`}
+              title={`Zoom to 100% (${combo('1')})`}
+              onClick={actualSize}
+            >
+              {Math.round(state().zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              class="win-icon-btn small"
+              aria-label="Zoom in"
+              title={`Zoom in (${combo('+')})`}
+              disabled={state().zoom >= 31.99}
+              onClick={zoomIn}
+            >
+              <Icon name="zoom-in" size={15} />
+            </button>
+            <button
+              type="button"
+              class="win-icon-btn small"
+              aria-label="Fit canvas to window"
+              title={`Fit canvas to window (${combo('0')})`}
+              onClick={fitCanvas}
+            >
+              <Icon name="fit" size={14} />
+            </button>
+          </div>
           <button
             type="button"
-            class="status-btn"
+            class="win-shortcuts-btn"
             aria-label="Show keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
             onClick={() => setDialog('shortcuts')}
           >
-            <Icon name="keyboard" size={14} />
+            <Icon name="keyboard" size={15} />
             <span>Shortcuts</span>
-            <kbd>?</kbd>
           </button>
         </div>
       </footer>
