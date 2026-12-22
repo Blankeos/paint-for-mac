@@ -41,6 +41,9 @@ type Props = {
   onPick: (hex: string) => void;
   onSecondaryPick: (hex: string) => void;
   onSwap: () => void;
+  layersOpen: boolean;
+  layerCount: number;
+  onToggleLayers: () => void;
 };
 
 export function PaintRibbon(props: Props) {
@@ -105,7 +108,7 @@ export function PaintRibbon(props: Props) {
           <button type="button" class="ribbon-tool" title="Resize canvas" aria-label="Resize canvas" onClick={props.onResize}>
             <Icon name="resize" size={18} />
           </button>
-          <button type="button" class="ribbon-tool" title="Clear canvas" aria-label="Clear canvas" onClick={props.onClear}>
+          <button type="button" class="ribbon-tool" title="Clear active layer" aria-label="Clear active layer" onClick={props.onClear}>
             <Icon name="trash" size={18} />
           </button>
         </div>
@@ -165,6 +168,28 @@ export function PaintRibbon(props: Props) {
           />
         </div>
         <span class="ribbon-label">Colors</span>
+      </div>
+
+      <span class="ribbon-spacer" aria-hidden="true" />
+
+      <div class="ribbon-group layers-group">
+        <div class="ribbon-row">
+          <button
+            type="button"
+            class="ribbon-big layers-toggle"
+            classList={{ active: props.layersOpen }}
+            aria-label={`Layers (${props.layerCount})`}
+            aria-pressed={props.layersOpen}
+            title="Show or hide Layers"
+            onClick={props.onToggleLayers}
+          >
+            <span class="layers-big-icon">
+              <Icon name="layers" size={22} />
+              <span class="layers-count">{props.layerCount}</span>
+            </span>
+          </button>
+        </div>
+        <span class="ribbon-label">Layers</span>
       </div>
     </section>
   );

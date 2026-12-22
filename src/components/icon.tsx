@@ -33,7 +33,14 @@ export type IconName =
   | 'sparkle'
   | 'image'
   | 'sun'
-  | 'moon';
+  | 'moon'
+  | 'plus'
+  | 'layers'
+  | 'eye'
+  | 'eye-off'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'merge';
 
 const paths: Record<IconName, () => JSX.Element> = {
   brush: () => (
@@ -235,6 +242,52 @@ const paths: Record<IconName, () => JSX.Element> = {
   ),
   sparkle: () => (
     <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+  ),
+  plus: () => (
+    <>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </>
+  ),
+  layers: () => (
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 12 9 5 9-5" />
+      <path d="m3 16 9 5 9-5" />
+    </>
+  ),
+  eye: () => (
+    <>
+      <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  'eye-off': () => (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 5.2A10.7 10.7 0 0 1 12 5c6.2 0 10 7 10 7a17.6 17.6 0 0 1-3.3 4.1" />
+      <path d="M6.5 7.6C3.8 9.4 2 12 2 12s3.8 7 10 7c1.5 0 2.9-.4 4.2-1" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </>
+  ),
+  'arrow-up': () => (
+    <>
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
+    </>
+  ),
+  'arrow-down': () => (
+    <>
+      <path d="M12 5v14" />
+      <path d="m19 12-7 7-7-7" />
+    </>
+  ),
+  merge: () => (
+    <>
+      <path d="M12 3v10" />
+      <path d="m8 9 4 4 4-4" />
+      <path d="M4 17h16" />
+    </>
   ),
   sun: () => (
     <>

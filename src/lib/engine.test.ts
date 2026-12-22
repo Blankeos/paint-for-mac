@@ -202,8 +202,17 @@ class FakeContext {
         if (srcX < sx || srcX >= sx + sw) continue;
         const si = (srcY * info.width + srcX) * 4;
         const di = (py * cw + px) * 4;
-        const sa = info.data[si + 3] / 255;
+        const sa = (info.data[si + 3] / 255) * this.globalAlpha;
         if (sa === 0) continue;
+        if (this.globalCompositeOperation === 'destination-out') {
+          dest[di + 3] = Math.round(dest[di + 3] * (1 - sa));
+          if (dest[di + 3] === 0) {
+            dest[di] = 0;
+            dest[di + 1] = 0;
+            dest[di + 2] = 0;
+          }
+          continue;
+        }
         if (sa === 1) {
           dest[di] = info.data[si];
           dest[di + 1] = info.data[si + 1];
@@ -1186,6 +1195,189 @@ describe('text tool', () => {
     pointer(h.canvas, 'pointercancel', { clientX: 0, clientY: 0 });
     expect((h.engine as unknown as { mode: { kind: string } }).mode.kind).toBe('idle');
     expect(h.engine.hasTextDraft()).toBe(true);
+    h.engine.destroy();
+  });
+});
+
+
+describe('layers', () => {
+  const flatten = (h: Harness) =>
+    (h.engine as unknown as { flattenToCanvas(): FakeCanvas }).flattenToCanvas();
+
+  test('a new document starts with one active Background layer', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    const state = h.state();
+    expect(state.layers).toHaveLength(1);
+    expect(state.layers[0]).toMatchObject({ name: 'Background', visible: true, opacity: 1, active: true });
+    expect(state.activeLayerId).toBe(state.layers[0].id);
+    expect(state.canUndo).toBe(false);
+    h.engine.destroy();
+  });
+
+  test('drawing affects the active layer and composites in order, visibility and opacity', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 2, y: 2 }, { x: 9, y: 9 });
+    expect(isRed(pixelAt(h.base(), 4, 4))).toBe(true);
+
+    expect(h.engine.addLayer()).toBe(true);
+    let state = h.state();
+    expect(state.layers).toHaveLength(2);
+    expect(state.layers[1].active).toBe(true);
+    expect(state.layers[1].name).toBe('Layer 1');
+    const topId = state.layers[1].id;
+
+    setTool(h, 'rect', { color: '#0000ff' });
+    // Blue square partially overlaps the red one.
+    drag(h, { x: 5, y: 2 }, { x: 11, y: 8 });
+    expect(pixelAt(flatten(h), 6, 4)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(flatten(h), 3, 4)).toEqual([255, 0, 0, 255]);
+
+    // Hiding the top layer reveals the red layer underneath.
+    expect(h.engine.setLayerVisible(topId, false)).toBe(true);
+    expect(pixelAt(flatten(h), 6, 4)).toEqual([255, 0, 0, 255]);
+    expect(h.engine.setLayerVisible(topId, true)).toBe(true);
+    expect(pixelAt(flatten(h), 6, 4)).toEqual([0, 0, 255, 255]);
+
+    // Opacity blends the top layer over the bottom one.
+    expect(h.engine.setLayerOpacity(topId, 0.5)).toBe(true);
+    const blended = pixelAt(flatten(h), 6, 4);
+    expect(blended[0]).toBeGreaterThan(100);
+    expect(blended[0]).toBeLessThan(150);
+    expect(blended[2]).toBeGreaterThan(100);
+    expect(blended[2]).toBeLessThan(150);
+    expect(blended[3]).toBe(255);
+
+    // Live opacity previews without polluting history; the commit adds one undo step.
+    const undoBefore = h.state().canUndo;
+    expect(h.engine.setLayerOpacity(topId, 0, { live: true })).toBe(true);
+    expect(pixelAt(flatten(h), 6, 4)).toEqual([255, 0, 0, 255]);
+    expect(h.engine.setLayerOpacity(topId, 0)).toBe(true);
+    expect(h.engine.undo()).toBeUndefined();
+    expect(h.state().layers.find((l) => l.id === topId)?.opacity).toBeCloseTo(0.5, 5);
+    expect(undoBefore).toBe(true);
+    h.engine.destroy();
+  });
+
+  test('active layer selection is not a dirty edit; rename, reorder, duplicate and delete are undoable', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 2, y: 2 }, { x: 5, y: 5 });
+    h.engine.addLayer();
+    const [bottom, top] = h.state().layers;
+    expect(h.engine.setActiveLayer(bottom.id)).toBe(true);
+    expect(h.state().activeLayerId).toBe(bottom.id);
+    // Selecting an active layer still does not add a history entry beyond the add-layer step.
+    expect(h.state().canUndo).toBe(true);
+
+    expect(h.engine.renameLayer(bottom.id, '  Sketch  ')).toBe(true);
+    expect(h.state().layers.find((l) => l.id === bottom.id)?.name).toBe('Sketch');
+    expect(h.engine.renameLayer(bottom.id, '   ')).toBe(false);
+
+    expect(h.engine.duplicateLayer(bottom.id)).toBe(true);
+    const duplicated = h.state().layers.find((l) => l.name === 'Sketch copy');
+    expect(duplicated).toBeTruthy();
+    expect(h.state().layers).toHaveLength(3);
+    expect(pixelAt(flatten(h), 3, 3)).toEqual([255, 0, 0, 255]);
+
+    // Move duplicated layer to top and back down.
+    expect(h.engine.moveLayer(duplicated!.id, 'up')).toBe(true);
+    expect(h.state().layers[h.state().layers.length - 1].id).toBe(duplicated!.id);
+    expect(h.engine.moveLayer(duplicated!.id, 'down')).toBe(true);
+
+    expect(h.engine.deleteLayer(duplicated!.id)).toBe(true);
+    expect(h.state().layers).toHaveLength(2);
+    expect(h.engine.undo()).toBeUndefined();
+    expect(h.state().layers).toHaveLength(3);
+    expect(h.state().layers.some((l) => l.name === 'Sketch copy')).toBe(true);
+    expect(h.engine.redo()).toBeUndefined();
+    expect(h.state().layers).toHaveLength(2);
+    expect(h.engine.deleteLayer(top.id)).toBe(true);
+    expect(h.engine.deleteLayer(bottom.id)).toBe(false); // last layer guard
+    h.engine.destroy();
+  });
+
+  test('merge down composites the top layer at its opacity and leaves the bottom layer active', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 2, y: 2 }, { x: 8, y: 8 });
+    h.engine.addLayer();
+    const topId = h.state().layers[1].id;
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 4 }, { x: 10, y: 10 });
+    h.engine.setLayerOpacity(topId, 0.5);
+    expect(h.engine.mergeLayerDown(topId)).toBe(true);
+    const state = h.state();
+    expect(state.layers).toHaveLength(1);
+    expect(state.layers[0].active).toBe(true);
+    expect(state.layers[0].opacity).toBe(1);
+    const merged = pixelAt(flatten(h), 6, 6);
+    expect(merged[0]).toBeGreaterThan(100);
+    expect(merged[2]).toBeGreaterThan(100);
+    expect(h.engine.mergeLayerDown()).toBe(false); // bottom layer can't merge down
+    h.engine.destroy();
+  });
+
+  test('clear acts on the active layer only; erasing an upper layer reveals the layer below', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 2, y: 2 }, { x: 9, y: 9 });
+    h.engine.addLayer();
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 4 }, { x: 8, y: 8 });
+    expect(h.engine.clearCanvas()).toBe(true);
+    // Top layer cleared; bottom red remains visible.
+    expect(pixelAt(flatten(h), 5, 5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(h.base(), 5, 5)[3]).toBe(0);
+    h.engine.undo();
+    expect(pixelAt(flatten(h), 5, 5)).toEqual([0, 0, 255, 255]);
+
+    // Erasing on an upper layer uses destination-out so lower layers show through.
+    setTool(h, 'eraser', { size: 2 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(5.5, 5.5));
+    expect(h.base().ctx.globalCompositeOperation).toBe('destination-out');
+    pointer(h.canvas, 'pointerup', h.clientOf(5.5, 5.5));
+    // On the bottom paper layer of a white canvas, the eraser paints white instead.
+    h.engine.setActiveLayer(h.state().layers[0].id);
+    setTool(h, 'eraser', { size: 2 });
+    pointer(h.canvas, 'pointerdown', h.clientOf(5.5, 5.5));
+    expect(h.base().ctx.globalCompositeOperation).toBe('source-over');
+    pointer(h.canvas, 'pointerup', h.clientOf(5.5, 5.5));
+    h.engine.destroy();
+  });
+
+  test('eyedropper reads the visible composite, and resize preserves every layer', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 1, y: 1 }, { x: 10, y: 10 });
+    h.engine.addLayer();
+    setTool(h, 'rect', { color: '#0000ff' });
+    drag(h, { x: 4, y: 4 }, { x: 8, y: 8 });
+    setTool(h, 'eyedropper');
+    pointer(h.canvas, 'pointerdown', h.clientOf(6, 6));
+    pointer(h.canvas, 'pointerup', h.clientOf(6, 6));
+    expect(h.picks.at(-1)).toBe('#0000ff');
+    pointer(h.canvas, 'pointerdown', h.clientOf(2, 2));
+    pointer(h.canvas, 'pointerup', h.clientOf(2, 2));
+    expect(h.picks.at(-1)).toBe('#ff0000');
+
+    h.engine.resizeCanvas(32, 32, 'tl');
+    expect(h.state().layers).toHaveLength(2);
+    expect(h.state().width).toBe(32);
+    expect(pixelAt(flatten(h), 6, 6)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(flatten(h), 2, 2)).toEqual([255, 0, 0, 255]);
+    h.engine.undo();
+    expect(h.state().width).toBe(24);
+    expect(h.state().layers).toHaveLength(2);
+    expect(pixelAt(flatten(h), 6, 6)).toEqual([0, 0, 255, 255]);
+    h.engine.destroy();
+  });
+
+  test('new document and image import reset to a single Background layer', () => {
+    const h = setup({ tool: 'rect', shapeStyle: 'filled', color: '#ff0000', width: 24, height: 24 });
+    drag(h, { x: 2, y: 2 }, { x: 5, y: 5 });
+    h.engine.addLayer();
+    expect(h.state().layers).toHaveLength(2);
+    h.engine.newDocument(20, 16, 'transparent', 'Fresh');
+    expect(h.state().layers).toHaveLength(1);
+    expect(h.state().layers[0]).toMatchObject({ name: 'Background', active: true });
+    expect(h.state().background).toBe('transparent');
+    expect(pixelAt(h.base(), 1, 1)[3]).toBe(0);
     h.engine.destroy();
   });
 });

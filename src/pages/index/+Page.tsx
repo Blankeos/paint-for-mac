@@ -4,6 +4,7 @@ import { Icon } from '@/components/icon';
 import { ShortcutsDialog } from '@/components/shortcuts-dialog';
 import { ToolPanel } from '@/components/tool-panel';
 import { PaintRibbon } from '@/components/paint-ribbon';
+import { LayersPanel } from '@/components/layers-panel';
 import { PaintEngine, type EngineState, type ToastTone } from '@/lib/engine';
 import {
   copyPngToClipboard,
@@ -69,6 +70,8 @@ const INITIAL_STATE: EngineState = {
   cursor: null,
   hasSelection: false,
   pngBytes: null,
+  layers: [],
+  activeLayerId: '',
 };
 
 const TOOL_KEYS: Record<string, ToolId> = {
@@ -184,6 +187,7 @@ export default function Page() {
 
   const [dialog, setDialog] = createSignal<DialogKind>(null);
   const [menuOpen, setMenuOpen] = createSignal<string | null>(null);
+  const [layersOpen, setLayersOpen] = createSignal(true);
   const [confirmRequest, setConfirmRequest] = createSignal<ConfirmRequest | null>(null);
   const [toast, setToast] = createSignal<ToastState | null>(null);
   const [dropping, setDropping] = createSignal(false);
@@ -206,12 +210,14 @@ export default function Page() {
     secondary?: string;
     recent?: string[];
     theme?: Theme;
+    layersOpen?: boolean;
   }) {
     savePrefs({
       color: next.color ?? color(),
       secondary: next.secondary ?? secondaryColor(),
       recent: next.recent ?? recent(),
       theme: next.theme ?? theme(),
+      layersOpen: next.layersOpen ?? layersOpen(),
     });
   }
 
@@ -254,6 +260,12 @@ export default function Page() {
     setTheme(next);
     persistPrefs({ theme: next });
     showToast(`${next === 'dark' ? 'Dark' : 'Light'} mode.`, 'info');
+  }
+
+  function toggleLayers() {
+    const next = !layersOpen();
+    setLayersOpen(next);
+    persistPrefs({ layersOpen: next });
   }
 
   function adjustSizeBy(direction: 1 | -1) {
@@ -887,6 +899,7 @@ export default function Page() {
     if (prefs.color) setColor(prefs.color);
     if (prefs.secondary) setSecondaryColor(prefs.secondary);
     if (prefs.recent) setRecent(prefs.recent);
+    if (typeof prefs.layersOpen === 'boolean') setLayersOpen(prefs.layersOpen);
     const prefersDark =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -993,7 +1006,7 @@ export default function Page() {
       label: 'Image',
       items: [
         { label: 'Resize Canvas…', run: () => setDialog('resize') },
-        { label: 'Clear Canvas', run: clearCanvas },
+        { label: 'Clear Active Layer', run: clearCanvas },
       ],
     },
     {
@@ -1153,6 +1166,9 @@ export default function Page() {
           onPick={(hex) => applyColor(hex)}
           onSecondaryPick={(hex) => applySecondaryColor(hex)}
           onSwap={swapColors}
+          layersOpen={layersOpen()}
+          layerCount={state().layers.length}
+          onToggleLayers={toggleLayers}
         />
 
         <div class="options-bar" aria-label="Tool options">
@@ -1257,6 +1273,30 @@ export default function Page() {
             )}
           </Show>
         </main>
+
+        <Show when={layersOpen()}>
+          <LayersPanel
+            layers={state().layers}
+            activeLayerId={state().activeLayerId}
+            onSelect={(id) => engine?.setActiveLayer(id)}
+            onToggleVisible={(id) => {
+              const layer = state().layers.find((entry) => entry.id === id);
+              if (layer) engine?.setLayerVisible(id, !layer.visible);
+            }}
+            onRename={(id, name) => engine?.renameLayer(id, name)}
+            onOpacity={(id, value, live) => engine?.setLayerOpacity(id, value, { live })}
+            onAdd={() => engine?.addLayer()}
+            onDuplicate={() => engine?.duplicateLayer()}
+            onDelete={() => {
+              if (engine && !engine.deleteLayer()) showToast('Keep at least one layer.', 'info');
+            }}
+            onMergeDown={() => {
+              if (engine && !engine.mergeLayerDown()) showToast('No layer below to merge into.', 'info');
+            }}
+            onMove={(id, direction) => engine?.moveLayer(id, direction)}
+            onClose={toggleLayers}
+          />
+        </Show>
       </div>
 
       <footer class="win-statusbar">

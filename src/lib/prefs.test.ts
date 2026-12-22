@@ -117,9 +117,15 @@ describe('loadPrefs / savePrefs', () => {
 
   test('keeps valid secondary color and theme preferences', () => {
     const store = installLocalStorage();
-    savePrefs({ color: '#000000', secondary: '#FFFFFF', theme: 'dark', recent: [] });
-    expect(loadPrefs()).toEqual({ color: '#000000', secondary: '#ffffff', theme: 'dark', recent: [] });
-    store.set(STORAGE_KEY, JSON.stringify({ secondary: 'nope', theme: 'neon' }));
+    savePrefs({ color: '#000000', secondary: '#FFFFFF', theme: 'dark', layersOpen: false, recent: [] });
+    expect(loadPrefs()).toEqual({
+      color: '#000000',
+      secondary: '#ffffff',
+      theme: 'dark',
+      layersOpen: false,
+      recent: [],
+    });
+    store.set(STORAGE_KEY, JSON.stringify({ secondary: 'nope', theme: 'neon', layersOpen: 'yes' }));
     expect(loadPrefs()).toEqual({});
   });
 });

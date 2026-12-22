@@ -32,6 +32,16 @@ import {
 
 export type ToastTone = 'info' | 'success' | 'error';
 
+export type LayerInfo = {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  active: boolean;
+  revision: number;
+  thumb: string | null;
+};
+
 export type EngineState = {
   width: number;
   height: number;
@@ -46,6 +56,8 @@ export type EngineState = {
   cursor: { x: number; y: number } | null;
   hasSelection: boolean;
   pngBytes: number | null;
+  layers: LayerInfo[];
+  activeLayerId: string;
 };
 
 export type EngineOptions = {
@@ -67,13 +79,41 @@ export type EngineOptions = {
   onTextEnd?: () => void;
 };
 
+type LayerSnapshot = {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  image: ImageData;
+};
+
 type Snapshot = {
   id: number;
   width: number;
   height: number;
   background: Background;
-  image: ImageData;
+  activeLayerId: string;
+  layers: LayerSnapshot[];
 };
+
+type Layer = {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  revision: number;
+  thumbRevision: number;
+  thumb: string | null;
+};
+
+let layerIdCounter = 0;
+
+function nextLayerId(): string {
+  layerIdCounter += 1;
+  return `layer-${Date.now().toString(36)}-${layerIdCounter}`;
+}
 
 type Mode =
   | { kind: 'idle' }
@@ -196,8 +236,9 @@ export class PaintEngine {
   private readonly history: SnapshotHistory<Snapshot>;
   private readonly reducedMotion: boolean;
 
-  private base!: HTMLCanvasElement;
-  private baseCtx!: CanvasRenderingContext2D;
+  private layers: Layer[] = [];
+  private activeLayerId = '';
+  private nextLayerNumber = 1;
   private width = 800;
   private height = 600;
   private background: Background = 'white';
@@ -277,7 +318,8 @@ export class PaintEngine {
 
     this.history = new SnapshotHistory<Snapshot>(
       HISTORY_BUDGET_BYTES,
-      (snapshot) => snapshot.image.data.byteLength
+      (snapshot) =>
+        snapshot.layers.reduce((total, layer) => total + layer.image.data.byteLength, 0)
     );
 
     const initial = opts.initial;
@@ -328,6 +370,131 @@ export class PaintEngine {
   // ---------------------------------------------------------------------------
   // Public options & state
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // Layer helpers
+  // ---------------------------------------------------------------------------
+
+  private get activeIndex(): number {
+    const index = this.layers.findIndex((layer) => layer.id === this.activeLayerId);
+    return index >= 0 ? index : Math.max(0, this.layers.length - 1);
+  }
+
+  private get activeLayer(): Layer {
+    const layer = this.layers[this.activeIndex];
+    if (!layer) throw new Error('No layers in document');
+    return layer;
+  }
+
+  private get base(): HTMLCanvasElement {
+    return this.activeLayer.canvas;
+  }
+
+  private get baseCtx(): CanvasRenderingContext2D {
+    return this.activeLayer.ctx;
+  }
+
+  private isPaperLayer(layer: Layer): boolean {
+    return this.background === 'white' && this.layers[0]?.id === layer.id;
+  }
+
+  private makeLayer(
+    width: number,
+    height: number,
+    options: { name?: string; fill?: string | null; id?: string } = {}
+  ): Layer {
+    const id = options.id ?? nextLayerId();
+    const name = options.name ?? this.nextLayerName();
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('2D canvas is not available');
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    if (options.fill) {
+      ctx.fillStyle = options.fill;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      ctx.clearRect(0, 0, width, height);
+    }
+    ctx.restore();
+    return { id, name, visible: true, opacity: 1, canvas, ctx, revision: 0, thumbRevision: -1, thumb: null };
+  }
+
+  private nextLayerName(): string {
+    const names = new Set(this.layers.map((layer) => layer.name.toLowerCase()));
+    let n = Math.max(1, this.nextLayerNumber);
+    while (names.has(`layer ${n}`)) n += 1;
+    this.nextLayerNumber = n + 1;
+    return `Layer ${n}`;
+  }
+
+  private uniqueLayerName(base: string): string {
+    const names = new Set(this.layers.map((layer) => layer.name.toLowerCase()));
+    if (!names.has(base.toLowerCase())) return base;
+    let n = 2;
+    while (names.has(`${base} ${n}`.toLowerCase())) n += 1;
+    return `${base} ${n}`;
+  }
+
+  private layerById(id: string | undefined): Layer | null {
+    if (id) {
+      const found = this.layers.find((layer) => layer.id === id);
+      if (found) return found;
+    }
+    return this.activeLayer ?? null;
+  }
+
+  private layerThumb(layer: Layer): string | null {
+    if (layer.thumbRevision === layer.revision) return layer.thumb;
+    if (typeof document === 'undefined') return null;
+    const scale = Math.min(56 / Math.max(1, this.width), 42 / Math.max(1, this.height), 1);
+    const tw = Math.max(1, Math.round(this.width * scale));
+    const th = Math.max(1, Math.round(this.height * scale));
+    const t = document.createElement('canvas');
+    t.width = tw;
+    t.height = th;
+    const tctx = t.getContext('2d');
+    if (tctx) {
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(layer.canvas, 0, 0, tw, th);
+    }
+    let url: string | null = null;
+    try {
+      url = typeof t.toDataURL === 'function' ? t.toDataURL('image/png') : null;
+    } catch {
+      url = null;
+    }
+    layer.thumb = url;
+    layer.thumbRevision = layer.revision;
+    return url;
+  }
+
+  private layerInfos(): LayerInfo[] {
+    return this.layers.map((layer) => ({
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      opacity: layer.opacity,
+      active: layer.id === this.activeLayerId,
+      revision: layer.revision,
+      thumb: this.layerThumb(layer),
+    }));
+  }
+
+  private markLayersChanged() {
+    for (const layer of this.layers) layer.revision += 1;
+  }
+
+  private commitOpenEditing(): boolean {
+    if (this.mode.kind !== 'idle') return false;
+    if (this.textDraft) this.commitText();
+    if (this.floating) this.finalizeSelection();
+    else if (this.selRect) this.resetSelectionState();
+    return true;
+  }
+
 
   setOptions(next: {
     tool: ToolId;
@@ -391,33 +558,19 @@ export class PaintEngine {
   // Documents
   // ---------------------------------------------------------------------------
 
-  private createBaseCanvas(width: number, height: number, background: Background) {
-    const base = document.createElement('canvas');
-    base.width = width;
-    base.height = height;
-    const ctx = base.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('2D canvas is not available');
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-over';
-    if (background === 'white') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-    } else {
-      ctx.clearRect(0, 0, width, height);
-    }
-    ctx.restore();
-    return { base, ctx };
-  }
-
   private createDocument(width: number, height: number, background: Background, name: string) {
     if (this.textDraft) this.cancelText();
-    const { base, ctx } = this.createBaseCanvas(width, height, background);
-    this.base = base;
-    this.baseCtx = ctx;
     this.width = width;
     this.height = height;
     this.background = background;
     this.docName = name;
+    this.nextLayerNumber = 1;
+    const backgroundLayer = this.makeLayer(width, height, {
+      name: 'Background',
+      fill: background === 'white' ? '#ffffff' : null,
+    });
+    this.layers = [backgroundLayer];
+    this.activeLayerId = backgroundLayer.id;
     this.loadToken += 1;
     this.mode = { kind: 'idle' };
     this.resetSelectionState();
@@ -461,13 +614,15 @@ export class PaintEngine {
       // A newer import, new document or destroy superseded this decode while it was pending.
       if (token !== this.loadToken || this.destroyed) return fit;
       if (this.textDraft) this.cancelText();
-      const { base, ctx } = this.createBaseCanvas(fit.width, fit.height, 'transparent');
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(decoded.source, 0, 0, fit.width, fit.height);
+      this.width = fit.width;
+      this.height = fit.height;
+      const imported = this.makeLayer(fit.width, fit.height, { name: 'Background' });
+      imported.ctx.imageSmoothingEnabled = true;
+      imported.ctx.imageSmoothingQuality = 'high';
+      imported.ctx.drawImage(decoded.source, 0, 0, fit.width, fit.height);
 
       let hasTransparency = false;
-      const pixels = ctx.getImageData(0, 0, fit.width, fit.height).data;
+      const pixels = imported.ctx.getImageData(0, 0, fit.width, fit.height).data;
       for (let i = 3; i < pixels.length; i += 4) {
         if (pixels[i] !== 255) {
           hasTransparency = true;
@@ -475,10 +630,9 @@ export class PaintEngine {
         }
       }
 
-      this.base = base;
-      this.baseCtx = ctx;
-      this.width = fit.width;
-      this.height = fit.height;
+      this.layers = [imported];
+      this.activeLayerId = imported.id;
+      this.nextLayerNumber = 1;
       this.background = hasTransparency ? 'transparent' : 'white';
       this.docName = fileStem(fallbackName);
       this.mode = { kind: 'idle' };
@@ -511,22 +665,29 @@ export class PaintEngine {
     else if (this.selRect) this.resetSelectionState();
 
     const placement = resizePlacement(this.width, this.height, width, height, anchor);
-    const { base, ctx } = this.createBaseCanvas(width, height, this.background);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-      this.base,
-      placement.sx,
-      placement.sy,
-      placement.sw,
-      placement.sh,
-      placement.dx,
-      placement.dy,
-      placement.sw,
-      placement.sh
-    );
-
-    this.base = base;
-    this.baseCtx = ctx;
+    const resized = this.layers.map((layer, index) => {
+      const next = this.makeLayer(width, height, { id: layer.id, name: layer.name });
+      next.visible = layer.visible;
+      next.opacity = layer.opacity;
+      next.ctx.imageSmoothingEnabled = false;
+      if (index === 0 && this.background === 'white') {
+        next.ctx.fillStyle = '#ffffff';
+        next.ctx.fillRect(0, 0, width, height);
+      }
+      next.ctx.drawImage(
+        layer.canvas,
+        placement.sx,
+        placement.sy,
+        placement.sw,
+        placement.sh,
+        placement.dx,
+        placement.dy,
+        placement.sw,
+        placement.sh
+      );
+      return next;
+    });
+    this.layers = resized;
     this.width = width;
     this.height = height;
     this.checker = null;
@@ -545,18 +706,20 @@ export class PaintEngine {
     if (this.floating) this.cancelSelection();
     else if (this.selRect) this.resetSelectionState();
 
-    const image = this.baseCtx.getImageData(0, 0, this.width, this.height);
-    if (isCanvasBlank(image.data, this.background)) return false;
+    const layer = this.activeLayer;
+    const image = layer.ctx.getImageData(0, 0, this.width, this.height);
+    const paper = this.isPaperLayer(layer);
+    if (isCanvasBlank(image.data, paper ? this.background : 'transparent')) return false;
 
-    this.baseCtx.save();
-    this.baseCtx.globalCompositeOperation = 'source-over';
-    if (this.background === 'white') {
-      this.baseCtx.fillStyle = '#ffffff';
-      this.baseCtx.fillRect(0, 0, this.width, this.height);
+    layer.ctx.save();
+    layer.ctx.globalCompositeOperation = 'source-over';
+    if (paper) {
+      layer.ctx.fillStyle = '#ffffff';
+      layer.ctx.fillRect(0, 0, this.width, this.height);
     } else {
-      this.baseCtx.clearRect(0, 0, this.width, this.height);
+      layer.ctx.clearRect(0, 0, this.width, this.height);
     }
-    this.baseCtx.restore();
+    layer.ctx.restore();
     this.pushHistory();
     this.updateCursorCss();
     this.requestRender();
@@ -638,7 +801,7 @@ export class PaintEngine {
       const out = document.createElement('canvas');
       out.width = w;
       out.height = h;
-      out.getContext('2d')?.drawImage(this.base, x, y, w, h, 0, 0, w, h);
+      out.getContext('2d')?.drawImage(this.activeLayer.canvas, x, y, w, h, 0, 0, w, h);
       return { blob: await canvasToBlob(out), width: w, height: h, scope: 'selection' };
     }
     const out = this.flattenToCanvas();
@@ -651,11 +814,176 @@ export class PaintEngine {
     out.height = this.height;
     const ctx = out.getContext('2d');
     if (!ctx) throw new Error('2D canvas is not available');
-    ctx.drawImage(this.base, 0, 0);
+    if (this.background === 'white') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+    this.drawLayers(ctx, 0, 0, this.width, this.height);
     if (this.floating && this.selRect) {
       ctx.drawImage(this.floating, this.selRect.x + this.selOffset.x, this.selRect.y + this.selOffset.y);
     }
     return out;
+  }
+
+  private drawLayers(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number
+  ) {
+    for (const layer of this.layers) {
+      if (!layer.visible || layer.opacity <= 0) continue;
+      ctx.save();
+      ctx.globalAlpha = layer.opacity;
+      ctx.drawImage(layer.canvas, x, y, w, h);
+      ctx.restore();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Layers
+  // ---------------------------------------------------------------------------
+
+  addLayer(): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const layer = this.makeLayer(this.width, this.height);
+    this.layers.splice(this.activeIndex + 1, 0, layer);
+    this.activeLayerId = layer.id;
+    this.resetSelectionState();
+    this.pushHistory();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  duplicateLayer(id?: string): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const source = this.layerById(id);
+    if (!source) return false;
+    const copy = this.makeLayer(this.width, this.height, {
+      name: this.uniqueLayerName(`${source.name} copy`),
+    });
+    copy.visible = source.visible;
+    copy.opacity = source.opacity;
+    copy.ctx.drawImage(source.canvas, 0, 0);
+    const index = this.layers.indexOf(source);
+    this.layers.splice(index + 1, 0, copy);
+    this.activeLayerId = copy.id;
+    this.resetSelectionState();
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  deleteLayer(id?: string): boolean {
+    if (!this.commitOpenEditing()) return false;
+    if (this.layers.length <= 1) return false;
+    const target = this.layerById(id);
+    if (!target) return false;
+    const index = this.layers.indexOf(target);
+    this.layers.splice(index, 1);
+    if (target.id === this.activeLayerId || !this.layers.some((l) => l.id === this.activeLayerId)) {
+      const next = this.layers[Math.min(index, this.layers.length - 1)];
+      this.activeLayerId = next.id;
+    }
+    this.resetSelectionState();
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  setActiveLayer(id: string): boolean {
+    if (id === this.activeLayerId) return false;
+    if (!this.layers.some((layer) => layer.id === id)) return false;
+    if (!this.commitOpenEditing()) return false;
+    this.activeLayerId = id;
+    this.resetSelectionState();
+    this.updateCursorCss();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  renameLayer(id: string, name: string): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const layer = this.layers.find((entry) => entry.id === id);
+    if (!layer) return false;
+    const next = name.trim().slice(0, 48);
+    if (!next || next === layer.name) return false;
+    layer.name = next;
+    this.pushHistory();
+    this.emit();
+    return true;
+  }
+
+  setLayerVisible(id: string, visible: boolean): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const layer = this.layers.find((entry) => entry.id === id);
+    if (!layer || layer.visible === visible) return false;
+    layer.visible = visible;
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  setLayerOpacity(id: string, opacity: number, options: { live?: boolean } = {}): boolean {
+    const layer = this.layers.find((entry) => entry.id === id);
+    if (!layer) return false;
+    const next = clamp(opacity, 0, 1);
+    if (this.mode.kind !== 'idle') return false;
+    if (layer.opacity === next) {
+      if (options.live) return false;
+      const pushed = this.pushHistory();
+      if (pushed) this.emit();
+      return pushed;
+    }
+    layer.opacity = next;
+    if (!options.live) this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  moveLayer(id: string, direction: 'up' | 'down'): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const layer = this.layers.find((entry) => entry.id === id);
+    if (!layer) return false;
+    const index = this.layers.indexOf(layer);
+    const target = direction === 'up' ? index + 1 : index - 1;
+    if (target < 0 || target >= this.layers.length) return false;
+    this.layers.splice(index, 1);
+    this.layers.splice(target, 0, layer);
+    this.resetSelectionState();
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
+  }
+
+  mergeLayerDown(id?: string): boolean {
+    if (!this.commitOpenEditing()) return false;
+    const upper = this.layerById(id);
+    if (!upper) return false;
+    const index = this.layers.indexOf(upper);
+    if (index <= 0) return false;
+    const lower = this.layers[index - 1];
+    lower.ctx.save();
+    lower.ctx.globalAlpha = upper.opacity;
+    lower.ctx.imageSmoothingEnabled = false;
+    lower.ctx.drawImage(upper.canvas, 0, 0);
+    lower.ctx.restore();
+    this.layers.splice(index, 1);
+    this.activeLayerId = lower.id;
+    this.resetSelectionState();
+    this.pushHistory();
+    this.requestRender();
+    this.emit();
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -876,10 +1204,11 @@ export class PaintEngine {
   }
 
   private fillRegion(x: number, y: number, w: number, h: number) {
-    const ctx = this.baseCtx;
+    const layer = this.activeLayer;
+    const ctx = layer.ctx;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    if (this.background === 'white') {
+    if (this.isPaperLayer(layer)) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x, y, w, h);
     } else {
@@ -950,24 +1279,51 @@ export class PaintEngine {
       width: this.width,
       height: this.height,
       background: this.background,
-      image: this.baseCtx.getImageData(0, 0, this.width, this.height),
+      activeLayerId: this.activeLayerId,
+      layers: this.layers.map((layer) => ({
+        id: layer.id,
+        name: layer.name,
+        visible: layer.visible,
+        opacity: layer.opacity,
+        image: layer.ctx.getImageData(0, 0, this.width, this.height),
+      })),
     };
+  }
+
+  private snapshotsEqual(a: Snapshot, b: Snapshot): boolean {
+    if (
+      a.width !== b.width ||
+      a.height !== b.height ||
+      a.background !== b.background ||
+      a.layers.length !== b.layers.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.layers.length; i++) {
+      const al = a.layers[i];
+      const bl = b.layers[i];
+      if (
+        al.id !== bl.id ||
+        al.name !== bl.name ||
+        al.visible !== bl.visible ||
+        al.opacity !== bl.opacity ||
+        !samePixels(al.image, bl.image)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private pushHistory(): boolean {
     const snapshot = this.takeSnapshot();
     const previous = this.history.current();
-    if (
-      previous.width === snapshot.width &&
-      previous.height === snapshot.height &&
-      previous.background === snapshot.background &&
-      samePixels(previous.image, snapshot.image)
-    ) {
-      // Nothing actually changed (e.g. erasing blank paper or clearing an empty selection).
+    if (this.snapshotsEqual(previous, snapshot)) {
       return false;
     }
     this.history.push(snapshot);
     this.currentSnapshotId = snapshot.id;
+    this.markLayersChanged();
     this.schedulePngSize();
     return true;
   }
@@ -975,14 +1331,24 @@ export class PaintEngine {
   private applySnapshot(snapshot: Snapshot) {
     this.resetSelectionState();
     this.background = snapshot.background;
-    if (this.width !== snapshot.width || this.height !== snapshot.height) {
-      this.width = snapshot.width;
-      this.height = snapshot.height;
-      this.base.width = snapshot.width;
-      this.base.height = snapshot.height;
-      this.checker = null;
-    }
-    this.baseCtx.putImageData(snapshot.image, 0, 0);
+    const dimsChanged = this.width !== snapshot.width || this.height !== snapshot.height;
+    this.width = snapshot.width;
+    this.height = snapshot.height;
+    if (dimsChanged) this.checker = null;
+    this.layers = snapshot.layers.map((ls) => {
+      const layer = this.makeLayer(snapshot.width, snapshot.height, {
+        id: ls.id,
+        name: ls.name,
+      });
+      layer.visible = ls.visible;
+      layer.opacity = ls.opacity;
+      layer.ctx.putImageData(ls.image, 0, 0);
+      return layer;
+    });
+    this.activeLayerId = snapshot.layers.some((layer) => layer.id === snapshot.activeLayerId)
+      ? snapshot.activeLayerId
+      : (this.layers[this.layers.length - 1]?.id ?? '');
+    this.markLayersChanged();
   }
 
   // ---------------------------------------------------------------------------
@@ -1521,14 +1887,15 @@ export class PaintEngine {
   private prepareStroke(eraser: boolean) {
     const ctx = this.baseCtx;
     ctx.save();
-    ctx.globalCompositeOperation =
-      eraser && this.background === 'transparent' ? 'destination-out' : 'source-over';
+    const eraseToTransparent =
+      eraser && !(this.isPaperLayer(this.activeLayer) && this.background === 'white');
+    ctx.globalCompositeOperation = eraseToTransparent ? 'destination-out' : 'source-over';
     ctx.globalAlpha = 1;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(1, this.size);
     const paint = eraser
-      ? this.background === 'white'
+      ? this.background === 'white' && this.isPaperLayer(this.activeLayer)
         ? '#ffffff'
         : '#000000'
       : this.activeColor;
@@ -1651,7 +2018,10 @@ export class PaintEngine {
   private pickColorAt(doc: Point, secondary = false) {
     const x = clamp(Math.floor(doc.x), 0, this.width - 1);
     const y = clamp(Math.floor(doc.y), 0, this.height - 1);
-    const pixel = this.baseCtx.getImageData(x, y, 1, 1).data;
+    const flat = this.flattenToCanvas();
+    const flatCtx = flat.getContext('2d');
+    if (!flatCtx) return;
+    const pixel = flatCtx.getImageData(x, y, 1, 1).data;
     if (pixel[3] < 8) {
       this.opts.onToast('That spot is transparent — try a painted pixel.', 'info');
       return;
@@ -1733,7 +2103,7 @@ export class PaintEngine {
 
     ctx.imageSmoothingEnabled = this.zoom < 1;
     ctx.imageSmoothingQuality = this.zoom < 1 ? 'high' : 'low';
-    ctx.drawImage(this.base, x, y, w, h);
+    this.drawLayers(ctx, x, y, w, h);
 
     if (this.floating && this.selRect) {
       ctx.imageSmoothingEnabled = this.zoom < 1;
@@ -1852,7 +2222,7 @@ export class PaintEngine {
     this.pngTimer = setTimeout(() => {
       this.pngTimer = null;
       if (this.destroyed) return;
-      this.base.toBlob((blob) => {
+      this.flattenToCanvas().toBlob((blob) => {
         if (this.destroyed || token !== this.pngToken) return;
         this.pngBytes = blob ? blob.size : null;
         this.emit();
@@ -1876,6 +2246,8 @@ export class PaintEngine {
       cursor: this.cursor,
       hasSelection: this.hasSelection(),
       pngBytes: this.pngBytes,
+      layers: this.layerInfos(),
+      activeLayerId: this.activeLayerId,
     });
   }
 }

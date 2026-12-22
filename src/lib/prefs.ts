@@ -5,6 +5,7 @@ export type PaintPrefs = {
   secondary?: string;
   recent?: string[];
   theme?: 'light' | 'dark';
+  layersOpen?: boolean;
 };
 
 export const MAX_RECENT_COLORS = 6;
@@ -31,6 +32,10 @@ export function sanitizePrefs(input: unknown): PaintPrefs {
 
   if (record.theme === 'light' || record.theme === 'dark') {
     result.theme = record.theme;
+  }
+
+  if (typeof record.layersOpen === 'boolean') {
+    result.layersOpen = record.layersOpen;
   }
 
   if (Array.isArray(record.recent)) {

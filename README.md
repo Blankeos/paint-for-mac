@@ -4,7 +4,7 @@ A focused classic Paint studio for your desktop. Paint for Mac is built with **S
 
 It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, the classic Paint palette, and no setup dialogs in the way.
 
-![Paint for Mac showing the classic Paint toolbar, dual color wells, palette and brush options](docs/screenshot.png)
+![Paint for Mac showing the Windows 11 Paint ribbon, color palette, canvas and Layers panel](docs/screenshot.png)
 
 ## Features
 
@@ -13,7 +13,8 @@ It opens with a ready-to-paint 800 × 600 canvas, a compact tool rail, the class
 - **Text** — Click the canvas with the Text tool (`T`) to type multiline text inline. Pick Sans / Serif / Mono, a size from 10–120 px, and Bold / Italic in the inspector. Text previews live in the current color, works on white or transparent canvases, commits as one undo step with `⌘Enter`, clicking away, or switching tools, and cancels with `Esc`.
 - **Flood fill** — Bucket fill with adjustable tolerance for anti-aliased edges.
 - **Color 1 & Color 2** — Left-click a swatch for Color 1, right-click for Color 2, `X` swaps them. Left-drag paints with Color 1 and right-drag paints with Color 2 in any paint tool; the eyedropper picks either color the same way. Alt-click still picks Color 1 from any tool.
-- **Selection** — Rectangular marquee; drag inside to move pixels, apply with Enter, cancel with Esc, clear with Delete/Backspace, Select All, Cut and Copy. The inspector shows contextual selection actions.
+- **Layers** — Toggle the Layers pane from the ribbon (right side of the Colors group). Add (`+`), duplicate, merge down, delete (at least one layer stays), reorder up/down, rename (double-click a layer name or press `F2` while its row is focused), toggle visibility with the eye, and set per-layer opacity (live preview while dragging, committed as one undo step). Drawing, fill, text, selection and clear act on the active layer; the eyedropper samples the visible composite; resize transforms every layer; hiding or erasing an upper layer reveals the layers beneath. Export/Copy flatten visible layers. Layers live for the current session only (Paint only exports flattened PNGs; opening a new canvas or image starts fresh with a Background layer).
+- **Selection** — Rectangular marquee; drag inside to move pixels, apply with Enter, cancel with Esc, clear with Delete/Backspace, Select All, Cut and Copy. The selection acts on the active layer.
 - **Undo / redo** — Snapshot history with a byte budget, toolbar buttons and shortcuts, correct disabled states, and dimension-aware undo for canvas resizes. Dirty state reflects whether you are back at the last clean snapshot.
 - **Clipboard** — Copy the selection (or the whole canvas) as a PNG, cut selections, and paste images as a new canvas via the Paste button or native paste. Unsupported browser clipboard APIs fail with a helpful message instead of doing nothing.
 - **Open / import** — Open PNG, JPG, WebP, GIF, BMP, or SVG files through the native Open image dialog in the desktop app, the browser file picker on the web, or drag-and-drop. Large images are scaled down to fit the canvas limits.
@@ -43,6 +44,8 @@ On macOS use `⌘`; on Windows/Linux use `Ctrl`.
 | Zoom in / Zoom out / Fit / 100% | `⌘+` / `⌘−` / `⌘0` / `⌘1` |
 | Pan with any tool | Hold `Space` + drag, or scroll |
 | Zoom at pointer | `⌘` + scroll |
+| Rename focused layer / navigate layer rows | `F2` / `↑` `↓` |
+| Rename layer with the mouse | Double-click the layer name |
 | Pick color quickly | `Alt` + click |
 | Snap lines and shapes | Hold `Shift` while dragging |
 | Toggle light / dark mode | `Shift` + `D` |
@@ -131,7 +134,7 @@ The Rust side is checked with `cargo check --manifest-path src-tauri/Cargo.toml`
 
 ## Known limitations
 
-- Selection is rectangular and moves pixels directly on the single bitmap layer (leaving the document background behind, as in classic Paint). There are no layers or free-form/lasso selections.
+- Selection is rectangular and operates on the active layer (clear/delete leaves the paper or lower layers showing). There are no free-form/lasso selections or layer blend modes/clipping masks yet. Layers are session-only (opening a new canvas or image resets to a single Background layer).
 - Text is rasterized onto the canvas when committed, as one undoable edit. One text box is active at a time, lines do not auto-wrap (press `Enter`), and committed text cannot be re-edited in place — undo removes the commit and you can type it again. Font choices use system stacks (Sans, Serif, Mono), so exact glyphs vary slightly by platform.
 - Touch pinch-zoom is not implemented; zoom at pointer uses trackpad pinch/`⌘` + scroll, and desktop scroll pans.
 - Browser clipboard *reading* requires a secure context and user permission. Where it is blocked, use the native paste shortcut (`⌘V` / `Ctrl+V`) or Paste image via keyboard, which reads the image from the paste event.

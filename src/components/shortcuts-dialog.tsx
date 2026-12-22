@@ -63,6 +63,14 @@ export function ShortcutsDialog(props: { onClose: () => void }) {
       ],
     },
     {
+      title: 'Layers',
+      items: [
+        { keys: ['Double-click'], label: 'Rename a layer' },
+        { keys: ['F2'], label: 'Rename the focused layer' },
+        { keys: ['↑', '↓'], label: 'Move through layers in the panel' },
+      ],
+    },
+    {
       title: 'Canvas & view',
       items: [
         { keys: [mod, 'N'], label: 'New canvas' },
